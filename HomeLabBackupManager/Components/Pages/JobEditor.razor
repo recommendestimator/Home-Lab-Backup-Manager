@@ -1,0 +1,529 @@
+@page "/jobs/new"
+@page "/jobs/{Id:int}"
+@using System.Text.RegularExpressions
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject PassSecretService SecretService
+@inject BackupGuardService GuardService
+@inject ResticRunner ResticRunner
+@inject NavigationManager Nav
+
+<PageTitle>@(_isEdit ? $"Edit {_job.Name}" : "New Backup Job") — Home-Lab Backup Manager</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="mb-0">@(_isEdit ? $"Edit Job: {_job.Name}" : "New Backup Job")</h2>
+    <a href="/" class="btn btn-outline-secondary btn-sm">Back to Dashboard</a>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+}
+@if (!string.IsNullOrWhiteSpace(_statusMessage))
+{
+    <div class="alert alert-success">@_statusMessage</div>
+}
+
+@if (!string.IsNullOrWhiteSpace(_generatedPassword))
+{
+    <div class="alert alert-warning border-warning shadow-sm">
+        <h6 class="alert-heading fw-bold">Save This Restic Repository Password Now!</h6>
+        <p class="small mb-2">
+            Saved to <code>pass</code> at <code>@_job.ResticPassEntry</code> and initialized at <code>@_job.LocalRepoPath</code>.
+            Copy this into <strong>Proton Pass</strong> now — if you lose it, neither your local repo nor your Proton Drive mirror can be decrypted.
+        </p>
+        <div class="input-group input-group-sm mb-2">
+            <input type="text" class="form-control font-monospace" value="@_generatedPassword" readonly onclick="this.select()" />
+            <button type="button" class="btn btn-outline-dark" @onclick="() => _generatedPassword = null">Dismiss</button>
+        </div>
+    </div>
+}
+
+@if (_loading)
+{
+    <p class="text-muted">Loading job...</p>
+}
+else
+{
+    <EditForm Model="_job" OnValidSubmit="SaveAsync">
+        <DataAnnotationsValidator />
+        <ValidationSummary class="text-danger mb-3" />
+
+        <!-- 1. General & Schedule -->
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">1. General &amp; Schedule</div>
+            <div class="card-body row g-3">
+                <div class="col-md-5">
+                    <label class="form-label">Service Name</label>
+                    <InputText class="form-control" @bind-Value="_job.Name" @bind-Value:after="AutoFillSlug" placeholder="e.g., Immich or Reactive Resume" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Slug (log folder &amp; ID)</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_job.Slug" placeholder="e.g., reactive-resume" />
+                </div>
+                <div class="col-md-3 d-flex align-items-end">
+                    <div class="form-check form-switch mb-2">
+                        <InputCheckbox class="form-check-input" id="jobEnabled" @bind-Value="_job.Enabled" />
+                        <label class="form-check-label" for="jobEnabled">Scheduled runs enabled</label>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">Cron Schedule (5-field, @_timeZoneId)</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_job.CronExpression" placeholder="0 3 * * *" />
+                    <div class="form-text">
+                        @if (BackupSchedulerService.IsValidCron(_job.CronExpression))
+                        {
+                            var next = BackupSchedulerService.GetNextOccurrenceLocal(_job.CronExpression, _timeZoneId);
+                            <span class="text-success">Next run: @(next?.ToString("ddd yyyy-MM-dd HH:mm") ?? "n/a")</span>
+                        }
+                        else
+                        {
+                            <span class="text-danger">Invalid 5-field cron expression.</span>
+                        }
+                    </div>
+                </div>
+                <div class="col-md-6 d-flex align-items-end gap-1 flex-wrap pb-4">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick='() => _job.CronExpression = "0 3 * * *"'>Daily 3:00 AM</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick='() => _job.CronExpression = "0 4 * * *"'>Daily 4:00 AM</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" @onclick='() => _job.CronExpression = "0 2 * * 0"'>Sundays 2:00 AM</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. Source & Exclusions -->
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">2. Source Data &amp; Exclusions</div>
+            <div class="card-body row g-3">
+                <div class="col-12">
+                    <label class="form-label">Source Directory Path</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_job.SourcePath" placeholder="/mnt/immich-hdd/library" />
+                </div>
+                <div class="col-12">
+                    <label class="form-label">Exclude Patterns <span class="text-muted fw-normal">(optional, one per line)</span></label>
+                    <InputTextArea class="form-control font-monospace" rows="3" @bind-Value="_job.ExcludePatterns" placeholder="thumbs&#10;encoded-video" />
+                </div>
+            </div>
+        </div>
+
+        <!-- 3. Safety Guards -->
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span class="fw-semibold">3. Safety Guards <span class="text-muted fw-normal">(optional)</span></span>
+                <button type="button" class="btn btn-outline-primary btn-sm" disabled="@_testingGuards" @onclick="TestGuardsAsync">
+                    @(_testingGuards ? "Testing..." : "Test Guards")
+                </button>
+            </div>
+            <div class="card-body row g-3">
+                <div class="col-md-6">
+                    <label class="form-label">Required Mountpoints (one per line)</label>
+                    <InputTextArea class="form-control font-monospace" rows="3" @bind-Value="_job.RequiredMountpoints" placeholder="/mnt/immich-hdd&#10;/mnt/immich-backup" />
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">Required Marker Files (one per line)</label>
+                    <InputTextArea class="form-control font-monospace" rows="3" @bind-Value="_job.RequiredFiles" placeholder="/mnt/immich-hdd/library/upload/.immich&#10;/mnt/immich-backup/.backup-target" />
+                </div>
+
+                @if (_guardTestResult is not null)
+                {
+                    <div class="col-12">
+                        <ul class="list-group list-group-flush border rounded small">
+                            @foreach (var item in _guardTestResult.Items)
+                            {
+                                <li class="list-group-item d-flex justify-content-between align-items-center">
+                                    <span><strong>[@item.Kind]</strong> @item.Message</span>
+                                    <span class="badge @(item.Passed ? "bg-success" : "bg-danger")">@(item.Passed ? "OK" : "FAIL")</span>
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                }
+            </div>
+        </div>
+
+        <!-- 4. Pre-Backup Hook -->
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span class="fw-semibold">4. Pre-Backup Hook <span class="text-muted fw-normal">(optional bash script)</span></span>
+                <button type="button" class="btn btn-outline-primary btn-sm" disabled="@(_testingHook || string.IsNullOrWhiteSpace(_job.PreBackupHookCommand))" @onclick="TestHookAsync">
+                    @(_testingHook ? "Running..." : "Test Hook")
+                </button>
+            </div>
+            <div class="card-body">
+                <label class="form-label">Command(s) run via <code>bash -euo pipefail</code> before Restic</label>
+                <InputTextArea class="form-control font-monospace mb-2" rows="4" @bind-Value="_job.PreBackupHookCommand"
+                               placeholder="e.g., podman exec reactive-resume-postgres pg_dump -U postgres ... | gzip > /path/to/dump.sql.gz" />
+                <div class="form-check">
+                    <InputCheckbox class="form-check-input" id="abortHook" @bind-Value="_job.AbortOnHookFailure" />
+                    <label class="form-check-label" for="abortHook">Abort backup if pre-backup hook exits non-zero</label>
+                </div>
+
+                @if (_hookTestResult is not null)
+                {
+                    <div class="mt-2 p-2 rounded border @(_hookTestResult.Succeeded ? "border-success bg-light" : "border-danger bg-light")">
+                        <div class="small fw-semibold mb-1">
+                            Exit code: @_hookTestResult.ExitCode (@_hookTestResult.Duration.TotalSeconds.ToString("F1")s)
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(_hookTestResult.Output))
+                        {
+                            <pre class="mb-0 small font-monospace" style="max-height: 180px; overflow-y: auto;">@_hookTestResult.Output</pre>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+
+        <!-- 5. Local Restic Repository (Mandatory) -->
+        <div class="card mb-3">
+            <div class="card-header fw-semibold">5. Local Restic Repository <span class="badge bg-dark ms-1">Required</span></div>
+            <div class="card-body row g-3">
+                <div class="col-md-6">
+                    <label class="form-label">Local Repo Path</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_job.LocalRepoPath" placeholder="/mnt/immich-backup/repos/reactive-resume" />
+                    <div class="form-text">
+                        @if (ResticRunner.IsRepoInitialized(_job.LocalRepoPath))
+                        {
+                            <span class="text-success">Repository initialized (found <code>config</code>).</span>
+                        }
+                        else if (!string.IsNullOrWhiteSpace(_job.LocalRepoPath))
+                        {
+                            <span class="text-warning">Not initialized yet.</span>
+                        }
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label"><code>pass</code> Secret Entry Path</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_job.ResticPassEntry" placeholder="restic/reactive-resume-pass" />
+                    <div class="form-text">
+                        @if (SecretService.EntryExists(_job.ResticPassEntry))
+                        {
+                            <span class="text-success">Found in <code>pass</code>.</span>
+                        }
+                        else if (!string.IsNullOrWhiteSpace(_job.ResticPassEntry))
+                        {
+                            <span class="text-warning">Entry does not exist in <code>pass</code> yet.</span>
+                        }
+                    </div>
+                </div>
+
+                <div class="col-12 d-flex gap-2 flex-wrap">
+                    @if (!SecretService.EntryExists(_job.ResticPassEntry))
+                    {
+                        <button type="button" class="btn btn-outline-success btn-sm" disabled="@_initializingRepo" @onclick="GeneratePassAndInitRepoAsync">
+                            @(_initializingRepo ? "Initializing..." : "Generate Password in pass & Initialize Repo")
+                        </button>
+                    }
+                    else if (!ResticRunner.IsRepoInitialized(_job.LocalRepoPath))
+                    {
+                        <button type="button" class="btn btn-outline-success btn-sm" disabled="@_initializingRepo" @onclick="InitRepoWithExistingPassAsync">
+                            @(_initializingRepo ? "Initializing..." : "Initialize Repo Using Existing pass Entry")
+                        </button>
+                    }
+                </div>
+
+                <div class="col-md-2">
+                    <label class="form-label">Keep Daily</label>
+                    <InputNumber class="form-control" @bind-Value="_job.KeepDaily" />
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">Keep Weekly</label>
+                    <InputNumber class="form-control" @bind-Value="_job.KeepWeekly" />
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">Keep Monthly</label>
+                    <InputNumber class="form-control" @bind-Value="_job.KeepMonthly" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">Weekly Prune Day</label>
+                    <select class="form-select" @bind="PruneDayString">
+                        <option value="">Disabled</option>
+                        @foreach (var day in Enum.GetValues<DayOfWeek>())
+                        {
+                            <option value="@day.ToString()">@day</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">Prune Max Unused (%)</label>
+                    <InputNumber class="form-control" @bind-Value="_job.PruneMaxUnusedPercent" />
+                </div>
+            </div>
+        </div>
+
+        <!-- 6. Proton Drive Remote Mirror (Optional) -->
+        <div class="card mb-4">
+            <div class="card-header fw-semibold">6. Proton Drive Remote Mirror <span class="text-muted fw-normal">(optional)</span></div>
+            <div class="card-body">
+                <div class="form-check form-switch mb-3">
+                    <InputCheckbox class="form-check-input" id="remoteEnabled" @bind-Value="_job.RemoteSyncEnabled" />
+                    <label class="form-check-label" for="remoteEnabled">Mirror local Restic repo to Proton Drive via watchdog after local backup</label>
+                </div>
+
+                @if (_job.RemoteSyncEnabled)
+                {
+                    <label class="form-label">Proton Drive Destination (<code>rclone</code> remote path)</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_job.ProtonRemotePath" placeholder="proton:Personal/Backups/Reactive-Resume/restic-repo" />
+                    <div class="form-text">Uses global Proton Drive tuning &amp; <code>rclone</code> config password from Settings.</div>
+                }
+            </div>
+        </div>
+
+        <div class="d-flex justify-content-between align-items-center mb-5">
+            <div class="d-flex gap-2">
+                <button type="submit" class="btn btn-primary" disabled="@_saving">
+                    @(_saving ? "Saving..." : (_isEdit ? "Save Changes" : "Create Job"))
+                </button>
+                <a href="/" class="btn btn-outline-secondary">Cancel</a>
+            </div>
+
+            @if (_isEdit)
+            {
+                @if (!_confirmDelete)
+                {
+                    <button type="button" class="btn btn-outline-danger btn-sm" @onclick="() => _confirmDelete = true">Delete Job</button>
+                }
+                else
+                {
+                    <div class="d-flex align-items-center gap-2">
+                        <span class="small text-danger">Delete job config &amp; run history? (Repos on disk are untouched)</span>
+                        <button type="button" class="btn btn-danger btn-sm" @onclick="DeleteAsync">Confirm Delete</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => _confirmDelete = false">Cancel</button>
+                    </div>
+                }
+            }
+        </div>
+    </EditForm>
+}
+
+@code {
+    [Parameter] public int? Id { get; set; }
+
+    private bool _isEdit => Id.HasValue;
+    private bool _loading = true;
+    private bool _saving;
+    private bool _testingGuards;
+    private bool _testingHook;
+    private bool _initializingRepo;
+    private bool _confirmDelete;
+    private string _timeZoneId = TimeZoneInfo.Local.Id;
+    private string? _error;
+    private string? _statusMessage;
+    private string? _generatedPassword;
+
+    private BackupJob _job = new();
+    private GuardEvaluationResult? _guardTestResult;
+    private HookExecutionResult? _hookTestResult;
+
+    private string PruneDayString
+    {
+        get => _job.PruneDayOfWeek?.ToString() ?? string.Empty;
+        set => _job.PruneDayOfWeek = Enum.TryParse<DayOfWeek>(value, out var parsed) ? parsed : null;
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var settings = await db.AppSettings.AsNoTracking().FirstAsync(s => s.Id == 1);
+        _timeZoneId = settings.TimeZoneId;
+
+        if (Id.HasValue)
+        {
+            var existing = await db.BackupJobs.AsNoTracking().FirstOrDefaultAsync(j => j.Id == Id.Value);
+            if (existing is null)
+            {
+                _error = $"Backup job #{Id.Value} was not found.";
+            }
+            else
+            {
+                _job = existing;
+            }
+        }
+
+        _loading = false;
+    }
+
+    private void AutoFillSlug()
+    {
+        if (_isEdit || string.IsNullOrWhiteSpace(_job.Name)) return;
+
+        var slug = Regex.Replace(_job.Name.Trim().ToLowerInvariant(), @"[^a-z0-9]+", "-").Trim('-');
+        _job.Slug = slug;
+
+        if (string.IsNullOrWhiteSpace(_job.ResticPassEntry) && !string.IsNullOrWhiteSpace(slug))
+            _job.ResticPassEntry = $"restic/{slug}-pass";
+    }
+
+    private async Task TestGuardsAsync()
+    {
+        _testingGuards = true;
+        _error = null;
+        try
+        {
+            _guardTestResult = await GuardService.RunGuardsAsync(_job);
+        }
+        finally
+        {
+            _testingGuards = false;
+        }
+    }
+
+    private async Task TestHookAsync()
+    {
+        _testingHook = true;
+        _error = null;
+        try
+        {
+            _hookTestResult = await GuardService.RunPreBackupHookAsync(_job);
+        }
+        finally
+        {
+            _testingHook = false;
+        }
+    }
+
+    private async Task GeneratePassAndInitRepoAsync()
+    {
+        _error = null;
+        _statusMessage = null;
+
+        if (string.IsNullOrWhiteSpace(_job.LocalRepoPath) || string.IsNullOrWhiteSpace(_job.ResticPassEntry))
+        {
+            _error = "Fill in both Local Repo Path and pass Secret Entry Path first.";
+            return;
+        }
+
+        if (!SecretService.IsValidEntryPath(_job.ResticPassEntry))
+        {
+            _error = "Invalid pass entry path. Example: restic/reactive-resume-pass";
+            return;
+        }
+
+        if (SecretService.EntryExists(_job.ResticPassEntry))
+        {
+            _error = $"pass entry '{_job.ResticPassEntry}' already exists. Refusing to overwrite.";
+            return;
+        }
+
+        _initializingRepo = true;
+        try
+        {
+            var password = SecretService.GenerateRandomPassword();
+            var saveRes = await SecretService.SetSecretAsync(_job.ResticPassEntry, password);
+            if (!saveRes.Success)
+            {
+                _error = $"Failed saving secret to pass: {saveRes.Message}";
+                return;
+            }
+
+            var initRes = await ResticRunner.InitializeRepoAsync(_job.LocalRepoPath, password);
+            if (!initRes.Success)
+            {
+                _error = $"Secret saved to pass, but restic init failed: {initRes.Message}";
+                return;
+            }
+
+            _generatedPassword = password;
+            _statusMessage = initRes.Message;
+        }
+        finally
+        {
+            _initializingRepo = false;
+        }
+    }
+
+    private async Task InitRepoWithExistingPassAsync()
+    {
+        _error = null;
+        _statusMessage = null;
+
+        if (string.IsNullOrWhiteSpace(_job.LocalRepoPath) || string.IsNullOrWhiteSpace(_job.ResticPassEntry))
+        {
+            _error = "Fill in both Local Repo Path and pass Secret Entry Path first.";
+            return;
+        }
+
+        _initializingRepo = true;
+        try
+        {
+            var initRes = await ResticRunner.InitializeRepoFromPassAsync(_job.LocalRepoPath, _job.ResticPassEntry);
+            if (!initRes.Success)
+            {
+                _error = initRes.Message;
+                return;
+            }
+            _statusMessage = initRes.Message;
+        }
+        finally
+        {
+            _initializingRepo = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _error = null;
+        _statusMessage = null;
+
+        _job.Slug = Regex.Replace(_job.Slug.Trim().ToLowerInvariant(), @"[^a-z0-9\-_]+", "-").Trim('-');
+        if (string.IsNullOrWhiteSpace(_job.Slug))
+        {
+            _error = "Slug is required (letters, numbers, hyphens).";
+            return;
+        }
+
+        if (!BackupSchedulerService.IsValidCron(_job.CronExpression))
+        {
+            _error = "Please enter a valid 5-field cron expression (e.g., 0 3 * * *).";
+            return;
+        }
+
+        if (_job.RemoteSyncEnabled && string.IsNullOrWhiteSpace(_job.ProtonRemotePath))
+        {
+            _error = "Enter a Proton Drive destination path or disable remote sync.";
+            return;
+        }
+
+        _saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+
+            var duplicateSlug = await db.BackupJobs.AnyAsync(j => j.Slug == _job.Slug && j.Id != _job.Id);
+            if (duplicateSlug)
+            {
+                _error = $"Another job already uses slug '{_job.Slug}'.";
+                return;
+            }
+
+            _job.UpdatedAtUtc = DateTime.UtcNow;
+
+            if (_isEdit)
+            {
+                db.BackupJobs.Update(_job);
+            }
+            else
+            {
+                _job.CreatedAtUtc = DateTime.UtcNow;
+                db.BackupJobs.Add(_job);
+            }
+
+            await db.SaveChangesAsync();
+            Nav.NavigateTo("/");
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (!Id.HasValue) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var existing = await db.BackupJobs.FirstOrDefaultAsync(j => j.Id == Id.Value);
+        if (existing is not null)
+        {
+            db.BackupJobs.Remove(existing);
+            await db.SaveChangesAsync();
+        }
+        Nav.NavigateTo("/");
+    }
+}

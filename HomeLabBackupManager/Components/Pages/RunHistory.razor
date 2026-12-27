@@ -1,0 +1,227 @@
+@page "/runs"
+@inject IDbContextFactory<AppDbContext> DbFactory
+
+<PageTitle>Run History — Home-Lab Backup Manager</PageTitle>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h2 class="mb-0">Run History &amp; Logs</h2>
+    <div class="d-flex align-items-center gap-2">
+        <select class="form-select form-select-sm" style="min-width: 200px;" @bind="SelectedJobFilter" @bind:after="LoadRunsAsync">
+            <option value="">All Services</option>
+            @foreach (var job in _jobs)
+            {
+                <option value="@job.Id.ToString()">@job.Name</option>
+            }
+        </select>
+        <button class="btn btn-outline-secondary btn-sm" @onclick="LoadRunsAsync">Refresh</button>
+    </div>
+</div>
+
+@if (_runs.Count == 0)
+{
+    <div class="alert alert-light border">No backup runs recorded yet.</div>
+}
+else
+{
+    <div class="table-responsive mb-4">
+        <table class="table table-sm table-hover align-middle">
+            <thead class="table-light">
+                <tr>
+                    <th>Service</th>
+                    <th>Status</th>
+                    <th>Trigger</th>
+                    <th>Started</th>
+                    <th>Duration</th>
+                    <th>Proton Tries</th>
+                    <th>Summary / Error</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var run in _runs)
+                {
+                    <tr class="@(_selectedRun?.Id == run.Id ? "table-active" : "")">
+                        <td class="fw-semibold">@run.BackupJob.Name</td>
+                        <td><span class="badge @StatusBadge(run.Status)">@run.Status</span></td>
+                        <td><span class="small text-muted">@run.Trigger</span></td>
+                        <td class="small">@FormatLocal(run.StartedAtUtc)</td>
+                        <td class="small">
+                            @(run.FinishedAtUtc.HasValue ? FormatDuration(run.FinishedAtUtc.Value - run.StartedAtUtc) : "Running...")
+                        </td>
+                        <td class="small">@(run.AttemptsUsed > 0 ? run.AttemptsUsed.ToString() : "—")</td>
+                        <td class="small" style="max-width: 340px;">
+                            @if (!string.IsNullOrWhiteSpace(run.ErrorMessage))
+                            {
+                                <span class="text-danger">@run.ErrorMessage</span>
+                            }
+                            else
+                            {
+                                <span>@run.Summary</span>
+                            }
+                        </td>
+                        <td class="text-end">
+                            <button class="btn btn-outline-primary btn-sm" @onclick="() => SelectRun(run)">Logs</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@if (_selectedRun is not null)
+{
+    <div class="card shadow-sm mb-5">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <strong>@_selectedRun.BackupJob.Name</strong> — Run #@_selectedRun.Id
+                <span class="badge @StatusBadge(_selectedRun.Status) ms-1">@_selectedRun.Status</span>
+                <span class="small text-muted ms-2">@_activeLogTitle</span>
+            </div>
+            <div class="d-flex gap-2">
+                <button class="btn btn-outline-secondary btn-sm" @onclick="() => LoadFile(_selectedRun.LogFilePath, MainLogLabel)">
+                    Main Run Log
+                </button>
+                <button class="btn btn-outline-secondary btn-sm" @onclick="() => _selectedRun = null">Close</button>
+            </div>
+        </div>
+        <div class="card-body">
+            @if (_watchdogFiles.Count > 0)
+            {
+                <div class="mb-2 d-flex flex-wrap align-items-center gap-1">
+                    <span class="small fw-semibold me-1">Watchdog Logs:</span>
+                    @foreach (var file in _watchdogFiles)
+                    {
+                        var name = Path.GetFileName(file);
+                        <button class="btn btn-sm @(_activeLogPath == file ? "btn-dark" : "btn-outline-secondary")"
+                                @onclick="() => LoadFile(file, name)">
+                            @name
+                        </button>
+                    }
+                </div>
+            }
+
+            @if (_logTruncated)
+            {
+                <div class="alert alert-info py-1 px-2 small mb-2">
+                    Showing the last 150 KB of <code>@_activeLogPath</code>. Inspect the full file over SSH if needed.
+                </div>
+            }
+
+            <pre class="bg-dark text-light p-3 rounded mb-0 small" style="max-height: 460px; overflow-y: auto; white-space: pre-wrap;">@_activeLogContent</pre>
+        </div>
+    </div>
+}
+
+@code {
+    private const string MainLogLabel = "Main Run Log";
+
+    [SupplyParameterFromQuery(Name = "jobId")]
+    public int? QueryJobId { get; set; }
+
+    private string _timeZoneId = TimeZoneInfo.Local.Id;
+    private string SelectedJobFilter { get; set; } = string.Empty;
+    private List<BackupJob> _jobs = [];
+    private List<BackupRun> _runs = [];
+    private BackupRun? _selectedRun;
+    private List<string> _watchdogFiles = [];
+    private string? _activeLogPath;
+    private string _activeLogTitle = MainLogLabel;
+    private string _activeLogContent = string.Empty;
+    private bool _logTruncated;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (QueryJobId.HasValue)
+            SelectedJobFilter = QueryJobId.Value.ToString();
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var settings = await db.AppSettings.AsNoTracking().FirstAsync(s => s.Id == 1);
+        _timeZoneId = settings.TimeZoneId;
+        _jobs = await db.BackupJobs.AsNoTracking().OrderBy(j => j.Name).ToListAsync();
+
+        await LoadRunsAsync();
+    }
+
+    private async Task LoadRunsAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        IQueryable<BackupRun> query = db.BackupRuns.AsNoTracking().Include(r => r.BackupJob);
+
+        if (int.TryParse(SelectedJobFilter, out var jobId))
+            query = query.Where(r => r.BackupJobId == jobId);
+
+        _runs = await query
+            .OrderByDescending(r => r.StartedAtUtc)
+            .Take(100)
+            .ToListAsync();
+    }
+
+    private void SelectRun(BackupRun run)
+    {
+        _selectedRun = run;
+        _watchdogFiles = [];
+
+        if (!string.IsNullOrWhiteSpace(run.WatchdogLogsDirectory) && Directory.Exists(run.WatchdogLogsDirectory))
+        {
+            _watchdogFiles = Directory.GetFiles(run.WatchdogLogsDirectory, "rclone-try*.log")
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .Take(12)
+                .ToList();
+        }
+
+        LoadFile(run.LogFilePath, MainLogLabel);
+    }
+
+    private void LoadFile(string? path, string title)
+    {
+        _activeLogPath = path;
+        _activeLogTitle = title;
+        _logTruncated = false;
+
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            _activeLogContent = "(Log file not found on disk.)";
+            return;
+        }
+
+        const int maxBytes = 150 * 1024;
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (fs.Length > maxBytes)
+        {
+            fs.Seek(-maxBytes, SeekOrigin.End);
+            _logTruncated = true;
+        }
+
+        using var reader = new StreamReader(fs);
+        _activeLogContent = reader.ReadToEnd();
+    }
+
+    private string FormatLocal(DateTime utc)
+    {
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(_timeZoneId);
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz)
+                .ToString("yyyy-MM-dd HH:mm:ss");
+        }
+        catch
+        {
+            return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        }
+    }
+
+    private static string FormatDuration(TimeSpan d) =>
+        d.TotalHours >= 1 ? $"{(int)d.TotalHours}h {d.Minutes}m" :
+        d.TotalMinutes >= 1 ? $"{d.Minutes}m {d.Seconds}s" :
+        $"{d.TotalSeconds:F1}s";
+
+    private static string StatusBadge(BackupRunStatus status) => status switch
+    {
+        BackupRunStatus.Succeeded => "bg-success",
+        BackupRunStatus.Failed => "bg-danger",
+        BackupRunStatus.Canceled => "bg-warning text-dark",
+        BackupRunStatus.Running => "bg-primary",
+        _ => "bg-secondary"
+    };
+}

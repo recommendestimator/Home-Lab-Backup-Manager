@@ -1,7 +1,290 @@
 ﻿@page "/"
+@implements IDisposable
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject BackupOrchestrator Orchestrator
+@inject RunStateBroadcaster Broadcaster
+@inject PassSecretService SecretService
 
-<PageTitle>Home</PageTitle>
+<PageTitle>Dashboard — Home-Lab Backup Manager</PageTitle>
 
-<h1>Hello, world!</h1>
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h2 class="mb-0">Backup Jobs</h2>
+        <small class="text-muted">Timezone: @_timeZoneId</small>
+    </div>
+    <div class="d-flex gap-2">
+        <button class="btn btn-outline-secondary btn-sm" @onclick="LoadAsync">Refresh</button>
+        <a href="/jobs/new" class="btn btn-primary btn-sm">+ New Backup Job</a>
+    </div>
+</div>
 
-Welcome to your new app.
+@if (_healthWarning is not null)
+{
+    <div class="alert alert-warning d-flex justify-content-between align-items-center">
+        <span>@_healthWarning</span>
+        <a href="/settings" class="btn btn-warning btn-sm">Open Settings</a>
+    </div>
+}
+
+@if (_loading)
+{
+    <p class="text-muted">Loading backup jobs...</p>
+}
+else if (_jobs.Count == 0)
+{
+    <div class="card border-dashed">
+        <div class="card-body text-center py-5">
+            <h5 class="mb-2">No backup jobs configured yet</h5>
+            <p class="text-muted mb-3">Add your first service (like Immich or Reactive Resume) to manage local Restic snapshots and optional Proton Drive mirroring.</p>
+            <a href="/jobs/new" class="btn btn-primary">Create Your First Job</a>
+        </div>
+    </div>
+}
+else
+{
+    <div class="row g-3">
+        @foreach (var job in _jobs)
+        {
+            var active = Broadcaster.GetActiveRun(job.Id);
+            var lastRun = _latestRunByJob.GetValueOrDefault(job.Id);
+            var nextRun = job.Enabled ? BackupSchedulerService.GetNextOccurrenceLocal(job.CronExpression, _timeZoneId) : null;
+
+            <div class="col-12">
+                <div class="card shadow-sm @(active is not null ? "border-primary" : "")">
+                    <div class="card-body">
+                        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+                            <div>
+                                <div class="d-flex align-items-center gap-2 flex-wrap">
+                                    <h5 class="mb-0">@job.Name</h5>
+                                    <code class="small text-muted">@job.Slug</code>
+                                    @if (active is not null)
+                                    {
+                                        <span class="badge bg-primary">Running · @active.Phase</span>
+                                    }
+                                    else if (!job.Enabled)
+                                    {
+                                        <span class="badge bg-secondary">Disabled</span>
+                                    }
+                                    else if (lastRun is not null)
+                                    {
+                                        <span class="badge @StatusBadge(lastRun.Status)">@lastRun.Status</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-light text-dark border">Never Run</span>
+                                    }
+                                </div>
+                                <div class="small text-muted mt-1">
+                                    <strong>Source:</strong> <code>@job.SourcePath</code>
+                                    <span class="mx-1">→</span>
+                                    <strong>Local:</strong> <code>@job.LocalRepoPath</code>
+                                    @if (job.RemoteSyncEnabled && !string.IsNullOrWhiteSpace(job.ProtonRemotePath))
+                                    {
+                                        <span class="mx-1">→</span>
+                                        <span class="badge bg-info text-dark">Proton</span>
+                                        <code class="ms-1">@job.ProtonRemotePath</code>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-light text-muted border ms-2">Local only</span>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="d-flex gap-2">
+                                @if (active is not null)
+                                {
+                                    <button class="btn btn-outline-danger btn-sm" @onclick="() => CancelJob(job.Id)">Cancel</button>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-success btn-sm" @onclick="() => RunNow(job.Id)">Run Now</button>
+                                }
+                                <a href="/jobs/@job.Id" class="btn btn-outline-secondary btn-sm">Edit</a>
+                                <a href="/runs?jobId=@job.Id" class="btn btn-outline-secondary btn-sm">History</a>
+                            </div>
+                        </div>
+
+                        <div class="row small text-muted mt-2 g-2">
+                            <div class="col-md-4">
+                                <strong>Schedule:</strong> <code>@job.CronExpression</code>
+                                @if (nextRun is not null)
+                                {
+                                    <span> (Next: @nextRun.Value.ToString("ddd MMM d, HH:mm"))</span>
+                                }
+                            </div>
+                            <div class="col-md-8">
+                                @if (lastRun is not null && active is null)
+                                {
+                                    <strong>Last Run:</strong>
+                                    <span>@FormatLocal(lastRun.StartedAtUtc)</span>
+                                    @if (lastRun.FinishedAtUtc.HasValue)
+                                    {
+                                        <span> (@FormatDuration(lastRun.FinishedAtUtc.Value - lastRun.StartedAtUtc))</span>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(lastRun.ErrorMessage))
+                                    {
+                                        <div class="text-danger text-truncate" title="@lastRun.ErrorMessage">@lastRun.ErrorMessage</div>
+                                    }
+                                    else if (!string.IsNullOrWhiteSpace(lastRun.Summary))
+                                    {
+                                        <div class="text-truncate" title="@lastRun.Summary">@lastRun.Summary</div>
+                                    }
+                                }
+                            </div>
+                        </div>
+
+                        @if (active is not null)
+                        {
+                            <div class="mt-3 p-2 bg-light border rounded">
+                                <div class="d-flex justify-content-between align-items-center small">
+                                    <div>
+                                        <span class="spinner-border spinner-border-sm text-primary me-2" role="status"></span>
+                                        <strong>@active.Phase:</strong>
+                                        <span class="font-monospace ms-1">@(active.LiveTelemetry ?? "Working...")</span>
+                                    </div>
+                                    <button class="btn btn-link btn-sm p-0" @onclick="() => ToggleLiveLog(job.Id)">
+                                        @(_expandedLiveLogs.Contains(job.Id) ? "Hide Live Log" : "Show Live Log")
+                                    </button>
+                                </div>
+
+                                @if (_expandedLiveLogs.Contains(job.Id))
+                                {
+                                    <pre class="bg-dark text-light p-2 rounded mt-2 mb-0 small" style="max-height: 260px; overflow-y: auto; white-space: pre-wrap;">@string.Join('\n', active.RecentLogs)</pre>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private bool _loading = true;
+    private string _timeZoneId = TimeZoneInfo.Local.Id;
+    private string? _healthWarning;
+    private List<BackupJob> _jobs = [];
+    private Dictionary<int, BackupRun> _latestRunByJob = [];
+    private readonly HashSet<int> _expandedLiveLogs = [];
+    private readonly HashSet<int> _trackedRunningIds = [];
+    private DateTime _lastRenderUtc = DateTime.MinValue;
+    private bool _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Broadcaster.OnStateChanged += HandleStateChanged;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var settings = await db.AppSettings.AsNoTracking().FirstAsync(s => s.Id == 1);
+        _timeZoneId = settings.TimeZoneId;
+
+        _jobs = await db.BackupJobs.AsNoTracking()
+            .OrderBy(j => j.Name)
+            .ToListAsync();
+
+        var latestRuns = await db.BackupRuns.AsNoTracking()
+            .GroupBy(r => r.BackupJobId)
+            .Select(g => g.OrderByDescending(r => r.StartedAtUtc).First())
+            .ToListAsync();
+
+        _latestRunByJob = latestRuns.ToDictionary(r => r.BackupJobId);
+
+        _trackedRunningIds.Clear();
+        foreach (var run in Broadcaster.GetAllActiveRuns())
+            _trackedRunningIds.Add(run.JobId);
+
+        var health = await SecretService.GetSystemHealthAsync(settings.RcloneConfigPassEntry);
+        _healthWarning = health.ProbeStatus switch
+        {
+            SecretReadStatus.PassNotInitialized => "Password store (~/.password-store) is not initialized yet.",
+            SecretReadStatus.GpgLocked => "GPG key is locked in gpg-agent — scheduled and manual runs will fail until unlocked.",
+            _ => health.Tools.Any(t => !t.IsAvailable)
+                ? $"Missing required tools: {string.Join(", ", health.Tools.Where(t => !t.IsAvailable).Select(t => t.Name))}"
+                : null
+        };
+
+        _loading = false;
+    }
+
+    private void RunNow(int jobId)
+    {
+        if (Orchestrator.TryStartJobInBackground(jobId, BackupTrigger.Manual))
+        {
+            _expandedLiveLogs.Add(jobId);
+            _trackedRunningIds.Add(jobId);
+        }
+    }
+
+    private void CancelJob(int jobId) => Orchestrator.CancelJob(jobId);
+
+    private void ToggleLiveLog(int jobId)
+    {
+        if (!_expandedLiveLogs.Add(jobId))
+            _expandedLiveLogs.Remove(jobId);
+    }
+
+    private void HandleStateChanged(int jobId)
+    {
+        if (_disposed) return;
+
+        var isNowRunning = Broadcaster.IsJobRunning(jobId);
+        var justFinished = !isNowRunning && _trackedRunningIds.Remove(jobId);
+        if (isNowRunning)
+            _trackedRunningIds.Add(jobId);
+
+        // Throttle high-frequency stdout lines to ~4 updates/sec unless a run just finished
+        var now = DateTime.UtcNow;
+        if (!justFinished && (now - _lastRenderUtc).TotalMilliseconds < 250)
+            return;
+
+        _lastRenderUtc = now;
+
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            if (justFinished)
+                await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    private string FormatLocal(DateTime utc)
+    {
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(_timeZoneId);
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz)
+                .ToString("yyyy-MM-dd HH:mm");
+        }
+        catch
+        {
+            return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        }
+    }
+
+    private static string FormatDuration(TimeSpan d) =>
+        d.TotalHours >= 1 ? $"{(int)d.TotalHours}h {d.Minutes}m" :
+        d.TotalMinutes >= 1 ? $"{d.Minutes}m {d.Seconds}s" :
+        $"{d.TotalSeconds:F1}s";
+
+    private static string StatusBadge(BackupRunStatus status) => status switch
+    {
+        BackupRunStatus.Succeeded => "bg-success",
+        BackupRunStatus.Failed => "bg-danger",
+        BackupRunStatus.Canceled => "bg-warning text-dark",
+        BackupRunStatus.Running => "bg-primary",
+        _ => "bg-secondary"
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Broadcaster.OnStateChanged -= HandleStateChanged;
+    }
+}

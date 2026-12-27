@@ -1,0 +1,308 @@
+@page "/settings"
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject PassSecretService SecretService
+
+<PageTitle>Settings &amp; Health — Home-Lab Backup Manager</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="mb-0">Settings &amp; System Health</h2>
+    <button class="btn btn-outline-secondary btn-sm" @onclick="RefreshHealthAsync">Re-check Health</button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-danger">@_error</div>
+}
+@if (!string.IsNullOrWhiteSpace(_message))
+{
+    <div class="alert alert-success">@_message</div>
+}
+
+<!-- System Health Card -->
+<div class="card mb-4">
+    <div class="card-header fw-semibold">Host Tools, <code>pass</code> &amp; GPG Status</div>
+    <div class="card-body">
+        @if (_health is null)
+        {
+            <p class="text-muted mb-0">Checking host environment...</p>
+        }
+        else
+        {
+            <div class="row g-2 mb-3">
+                @foreach (var tool in _health.Tools)
+                {
+                    <div class="col-md-6">
+                        <div class="border rounded p-2 d-flex justify-content-between align-items-center">
+                            <div>
+                                <strong>@tool.Name</strong>
+                                <div class="small text-muted text-truncate" style="max-width: 320px;">
+                                    @(tool.IsAvailable ? tool.PathOrVersion : tool.Error)
+                                </div>
+                            </div>
+                            <span class="badge @(tool.IsAvailable ? "bg-success" : "bg-danger")">
+                                @(tool.IsAvailable ? "OK" : "Missing")
+                            </span>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <div class="alert @ProbeAlertClass(_health.ProbeStatus) mb-3">
+                <div class="fw-semibold">
+                    <code>pass</code> Status: @_health.ProbeStatus
+                    @if (!string.IsNullOrWhiteSpace(_health.PassGpgId))
+                    {
+                        <span class="fw-normal small ms-2">(GPG ID: <code>@_health.PassGpgId</code>)</span>
+                    }
+                </div>
+                <div class="small">@_health.ProbeMessage</div>
+            </div>
+
+            @if (!_health.IsPassInitialized)
+            {
+                <div class="border rounded p-3 bg-light mb-3">
+                    <h6>First-Run <code>pass</code> Setup</h6>
+                    @if (_health.SecretGpgKeys.Count > 0)
+                    {
+                        <div class="input-group input-group-sm mb-2">
+                            <select class="form-select" @bind="_selectedGpgFingerprint">
+                                @foreach (var k in _health.SecretGpgKeys)
+                                {
+                                    <option value="@k.Fingerprint">@k.UserId (@k.Fingerprint[^12..])</option>
+                                }
+                            </select>
+                            <button class="btn btn-primary" disabled="@_busy" @onclick="InitPassWithSelectedKeyAsync">
+                                Initialize pass with Key
+                            </button>
+                        </div>
+                    }
+                    <button class="btn btn-outline-primary btn-sm" disabled="@_busy" @onclick="GenerateKeyAndInitPassAsync">
+                        Generate Passphrase-less Automation GPG Key &amp; Initialize pass
+                    </button>
+                </div>
+            }
+
+            @if (_health.ProbeStatus == SecretReadStatus.GpgLocked && _health.SecretGpgKeys.Any(k => k.EncryptionKeygrip is not null))
+            {
+                <div class="border border-warning rounded p-3 bg-light">
+                    <h6>Unlock GPG Key in <code>gpg-agent</code></h6>
+                    <p class="small text-muted mb-2">
+                        Caches your passphrase in memory inside <code>gpg-agent</code> (never saved to disk).
+                        Requires <code>allow-preset-passphrase</code> in <code>~/.gnupg/gpg-agent.conf</code>.
+                        Note: unattended 3 AM runs after a server reboot require a passphrase-less automation key.
+                    </p>
+                    <div class="row g-2">
+                        <div class="col-md-5">
+                            <select class="form-select form-select-sm" @bind="_selectedKeygrip">
+                                @foreach (var k in _health.SecretGpgKeys.Where(k => k.EncryptionKeygrip is not null))
+                                {
+                                    <option value="@k.EncryptionKeygrip">@k.UserId</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-md-5">
+                            <input type="password" class="form-control form-control-sm" @bind="_gpgPassphrase" placeholder="GPG key passphrase" />
+                        </div>
+                        <div class="col-md-2">
+                            <button class="btn btn-warning btn-sm w-100" disabled="@_busy" @onclick="UnlockGpgAsync">Unlock</button>
+                        </div>
+                    </div>
+                </div>
+            }
+        }
+    </div>
+</div>
+
+<!-- Global Settings Form -->
+@if (_settings is not null)
+{
+    <EditForm Model="_settings" OnValidSubmit="SaveSettingsAsync">
+        <DataAnnotationsValidator />
+        <ValidationSummary class="text-danger mb-3" />
+
+        <div class="card mb-4">
+            <div class="card-header fw-semibold">General &amp; Proton Drive Watchdog Defaults</div>
+            <div class="card-body row g-3">
+                <div class="col-md-4">
+                    <label class="form-label"><code>rclone</code> Config Pass Entry</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_settings.RcloneConfigPassEntry" />
+                </div>
+                <div class="col-md-5">
+                    <label class="form-label">Logs Root Directory</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_settings.LogsRootDirectory" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">Timezone ID</label>
+                    <InputText class="form-control font-monospace" @bind-Value="_settings.TimeZoneId" />
+                </div>
+
+                <div class="col-md-3">
+                    <label class="form-label">Transfers (<code>--transfers</code>)</label>
+                    <InputNumber class="form-control" @bind-Value="_settings.RcloneTransfers" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">Checkers (<code>--checkers</code>)</label>
+                    <InputNumber class="form-control" @bind-Value="_settings.RcloneCheckers" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">TPS Limit (<code>--tpslimit</code>)</label>
+                    <InputNumber class="form-control" @bind-Value="_settings.RcloneTpsLimit" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label">Stats Interval (sec)</label>
+                    <InputNumber class="form-control" @bind-Value="_settings.WatchdogStatsSeconds" />
+                </div>
+
+                <div class="col-md-4">
+                    <label class="form-label">Stall Threshold (minutes)</label>
+                    <InputNumber class="form-control" @bind-Value="_settings.WatchdogStallMinutes" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Max Retry Attempts</label>
+                    <InputNumber class="form-control" @bind-Value="_settings.WatchdogMaxAttempts" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Total Time Budget (hours)</label>
+                    <InputNumber class="form-control" @bind-Value="_settings.WatchdogBudgetHours" />
+                </div>
+
+                <div class="col-12">
+                    <div class="form-check form-switch">
+                        <InputCheckbox class="form-check-input" id="runCleanup" @bind-Value="_settings.RunProtonCleanup" />
+                        <label class="form-check-label" for="runCleanup">Run <code>rclone cleanup proton:</code> to empty Proton Drive trash after sync</label>
+                    </div>
+                </div>
+            </div>
+            <div class="card-footer">
+                <button type="submit" class="btn btn-primary btn-sm" disabled="@_busy">Save Settings</button>
+            </div>
+        </div>
+    </EditForm>
+}
+
+@code {
+    private AppSettings? _settings;
+    private SystemHealthReport? _health;
+    private string? _selectedGpgFingerprint;
+    private string? _selectedKeygrip;
+    private string _gpgPassphrase = string.Empty;
+    private string? _message;
+    private string? _error;
+    private bool _busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _settings = await db.AppSettings.AsNoTracking().FirstAsync(s => s.Id == 1);
+        await RefreshHealthAsync();
+    }
+
+    private async Task RefreshHealthAsync()
+    {
+        _health = await SecretService.GetSystemHealthAsync(_settings?.RcloneConfigPassEntry);
+        _selectedGpgFingerprint = _health.SecretGpgKeys.FirstOrDefault()?.Fingerprint;
+        _selectedKeygrip = _health.SecretGpgKeys.FirstOrDefault(k => k.EncryptionKeygrip is not null)?.EncryptionKeygrip;
+    }
+
+    private async Task SaveSettingsAsync()
+    {
+        if (_settings is null) return;
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            db.AppSettings.Update(_settings);
+            await db.SaveChangesAsync();
+            _message = "Settings saved.";
+            await RefreshHealthAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task InitPassWithSelectedKeyAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedGpgFingerprint)) return;
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var res = await SecretService.InitializePassAsync(_selectedGpgFingerprint);
+            if (!res.Success) _error = res.Message;
+            else _message = res.Message;
+            await RefreshHealthAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task GenerateKeyAndInitPassAsync()
+    {
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var genRes = await SecretService.GenerateAutomationGpgKeyAsync();
+            if (!genRes.Success)
+            {
+                _error = genRes.Message;
+                return;
+            }
+
+            var keys = await SecretService.ListSecretGpgKeysAsync();
+            var newest = keys.LastOrDefault();
+            if (newest is null)
+            {
+                _error = "GPG key generated, but could not locate its fingerprint.";
+                return;
+            }
+
+            var initRes = await SecretService.InitializePassAsync(newest.Fingerprint);
+            if (!initRes.Success) _error = initRes.Message;
+            else _message = $"Generated automation GPG key and initialized pass ({newest.Fingerprint[^12..]}).";
+            await RefreshHealthAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task UnlockGpgAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedKeygrip) || string.IsNullOrWhiteSpace(_gpgPassphrase))
+            return;
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var res = await SecretService.PresetGpgPassphraseAsync(_selectedKeygrip, _gpgPassphrase);
+            _gpgPassphrase = string.Empty;
+            if (!res.Success) _error = res.Message;
+            else _message = res.Message;
+            await RefreshHealthAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string ProbeAlertClass(SecretReadStatus status) => status switch
+    {
+        SecretReadStatus.Success => "alert-success",
+        SecretReadStatus.GpgLocked => "alert-warning",
+        SecretReadStatus.PassNotInitialized => "alert-warning",
+        _ => "alert-secondary"
+    };
+}
