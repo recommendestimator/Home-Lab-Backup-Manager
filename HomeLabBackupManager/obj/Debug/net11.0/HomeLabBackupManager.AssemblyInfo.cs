@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("HomeLabBackupManager")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+3db8d61ea9060e1ffa9a9273818bd024f4679006")]
 [assembly: System.Reflection.AssemblyProductAttribute("HomeLabBackupManager")]
 [assembly: System.Reflection.AssemblyTitleAttribute("HomeLabBackupManager")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

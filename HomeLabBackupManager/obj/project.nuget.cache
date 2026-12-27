@@ -1,10 +1,24 @@
 {
   "version": 2,
-  "dgSpecHash": "vGSW8OUAHck=",
+  "dgSpecHash": "0yRdUs1S7IY=",
   "success": true,
   "projectFilePath": "/home/lloyd-powell/Desktop/home-lab_backup_manager/HomeLabBackupManager/HomeLabBackupManager.csproj",
   "expectedPackageFiles": [
-    "/home/lloyd-powell/.nuget/packages/microsoft.aspnetcore.app.internal.assets/11.0.1/microsoft.aspnetcore.app.internal.assets.11.0.1.nupkg.sha512"
+    "/home/lloyd-powell/.nuget/packages/cronos/0.13.0/cronos.0.13.0.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.aspnetcore.app.internal.assets/11.0.1/microsoft.aspnetcore.app.internal.assets.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.data.sqlite.core/11.0.1/microsoft.data.sqlite.core.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.entityframeworkcore/11.0.1/microsoft.entityframeworkcore.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.entityframeworkcore.abstractions/11.0.1/microsoft.entityframeworkcore.abstractions.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.entityframeworkcore.analyzers/11.0.1/microsoft.entityframeworkcore.analyzers.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.entityframeworkcore.relational/11.0.1/microsoft.entityframeworkcore.relational.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.entityframeworkcore.sqlite/11.0.1/microsoft.entityframeworkcore.sqlite.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.entityframeworkcore.sqlite.core/11.0.1/microsoft.entityframeworkcore.sqlite.core.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/microsoft.extensions.dependencymodel/11.0.1/microsoft.extensions.dependencymodel.11.0.1.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/sqlite/3.53.4/sqlite.3.53.4.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/sqlitepclraw.bundle_e_sqlite3/3.0.5/sqlitepclraw.bundle_e_sqlite3.3.0.5.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/sqlitepclraw.config.e_sqlite3/3.0.5/sqlitepclraw.config.e_sqlite3.3.0.5.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/sqlitepclraw.core/3.0.5/sqlitepclraw.core.3.0.5.nupkg.sha512",
+    "/home/lloyd-powell/.nuget/packages/sqlitepclraw.provider.e_sqlite3/3.0.5/sqlitepclraw.provider.e_sqlite3.3.0.5.nupkg.sha512"
   ],
   "logs": []
 }

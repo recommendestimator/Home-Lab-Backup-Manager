@@ -47,11 +47,19 @@
           "framework": "net11.0",
           "targetAlias": "net11.0",
           "dependencies": {
+            "Cronos": {
+              "target": "Package",
+              "version": "[0.13.0, )"
+            },
             "Microsoft.AspNetCore.App.Internal.Assets": {
               "suppressParent": "All",
               "target": "Package",
               "version": "[11.0.1, )",
               "autoReferenced": true
+            },
+            "Microsoft.EntityFrameworkCore.Sqlite": {
+              "target": "Package",
+              "version": "[11.0.1, )"
             }
           },
           "imports": [
