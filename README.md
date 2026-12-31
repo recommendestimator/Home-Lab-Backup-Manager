@@ -15,7 +15,7 @@ This was primarily built for my own Linux (Ubuntu) home-lab, but can work for yo
 
 - **Native C# Off-Site `rclone` Watchdog:** Monitors `rclone sync` stats in real time to detect stalled transfers or log silence past a configurable threshold. If such a stall occurs, the script will terminate the in-progress backup, and retry automatically with `--protondrive-replace-existing-draft=true` within a configurable attempt & time budget.
 
-- **Proton Mirror is Serialized** A global sync lock makes it so that multiple scheduled jobs runs their off-site mirror serially. This prevents the script from hitting Proton Drive's API rate limits.
+- **Proton Mirror is Serialized:** A global sync lock makes it so that multiple scheduled jobs runs their off-site mirror serially. This prevents the script from hitting Proton Drive's API rate limits.
 
 - **Real-Time Web UI (SignalR):**
   - **Dashboard:** Job cards, status, next scheduled run, live watchdog telemetry, & manual **Run Now** / **Cancel** controls.
@@ -44,7 +44,7 @@ Install and configure these tools under the user account that will run the servi
 
 ## Installation
 ### Option A: Pre-Built Release (Recommended)
-Download the latest `linux-x64` tarball from the [Releases](https://github.com/<your-username>/<repo-name>/releases) page:
+Download the latest `linux-x64` tarball from the [Releases](https://github.com/recommendestimator/Home-Lab-Backup-Manager/releases) page:
 
 ```bash
 mkdir -p ~/home-lab-backup-manager/app
@@ -54,7 +54,7 @@ tar -xzf home-lab-backup-manager-v1.0.0-linux-x64.tar.gz -C ~/home-lab-backup-ma
 ### Option B: Build from Source
 ```bash
 git clone https://github.com/recommendestimator/Home-Lab-Backup-Manager.git
-cd HomeLabBackupManager
+cd Home-Lab-Backup-Manager
 dotnet publish HomeLabBackupManager -c Release -o ~/home-lab-backup-manager/app
 ```
 
@@ -74,7 +74,7 @@ Running as a **user-level** unit keeps `pass`, `~/.gnupg`, `~/.config/rclone`, a
    WorkingDirectory=%h/home-lab-backup-manager/app
    ExecStart=%h/home-lab-backup-manager/app/HomeLabBackupManager
    Environment=ASPNETCORE_ENVIRONMENT=Production
-   Environment=ASPNETCORE_URLS=[http://127.0.0.1:5022](http://127.0.0.1:5022)
+   Environment=ASPNETCORE_URLS=http://127.0.0.1:5022
    Environment=HOME=%h
    Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
    Restart=on-failure
@@ -94,12 +94,12 @@ Running as a **user-level** unit keeps `pass`, `~/.gnupg`, `~/.config/rclone`, a
 
 ### 3. Verify the health endpoint:
    ```bash
-   curl -s [http://127.0.0.1:5022/api/health](http://127.0.0.1:5022/api/health) | jq .
+   curl -s http://127.0.0.1:5022/api/health | jq .
    ```
 
 
 ## Reverse Proxy & Security Note
-> **As of right now (V1), there's NO built-in authentication.** Keep the app bound localhost (`127.0.0.1:5022`), & expose it only over a private network (such as Tailscale or WireGuard) behind a reverse proxy. Forwarded headers (`UseForwardedHeaders`) are enabled out of the box.
+> **As of right now (V1), there's NO built-in authentication.** Keep the app bound to localhost (`127.0.0.1:5022`), & expose it only over a private network (such as Tailscale or WireGuard) behind a reverse proxy. Forwarded headers (`UseForwardedHeaders`) are enabled out of the box.
 
 I personally use Caddy to configure my reverse-proxy. This is what my `Caddyfile` looks like for this service:
 
