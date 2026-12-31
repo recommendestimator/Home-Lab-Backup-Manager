@@ -23,21 +23,6 @@
     <div class="alert alert-success">@_statusMessage</div>
 }
 
-@if (!string.IsNullOrWhiteSpace(_generatedPassword))
-{
-    <div class="alert alert-warning border-warning shadow-sm">
-        <h6 class="alert-heading fw-bold">Save This Restic Repository Password Now!</h6>
-        <p class="small mb-2">
-            Saved to <code>pass</code> at <code>@_job.ResticPassEntry</code> and initialized at <code>@_job.LocalRepoPath</code>.
-            Copy this into <strong>Proton Pass</strong> now — if you lose it, neither your local repo nor your Proton Drive mirror can be decrypted.
-        </p>
-        <div class="input-group input-group-sm mb-2">
-            <input type="text" class="form-control font-monospace" value="@_generatedPassword" readonly onclick="this.select()" />
-            <button type="button" class="btn btn-outline-dark" @onclick="() => _generatedPassword = null">Dismiss</button>
-        </div>
-    </div>
-}
-
 @if (_loading)
 {
     <p class="text-muted">Loading job...</p>
@@ -216,6 +201,23 @@ else
                         <button type="button" class="btn btn-outline-success btn-sm" disabled="@_initializingRepo" @onclick="InitRepoWithExistingPassAsync">
                             @(_initializingRepo ? "Initializing..." : "Initialize Repo Using Existing pass Entry")
                         </button>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(_generatedPassword))
+                    {
+                        <div class="col-12">
+                            <div class="alert alert-warning border-warning shadow-sm mb-0">
+                                <h6 class="alert-heading fw-bold">Save This Restic Repository Password Now!</h6>
+                                <p class="small mb-2">
+                                    Saved to <code>pass</code> at <code>@_job.ResticPassEntry</code> and initialized at <code>@_job.LocalRepoPath</code>.
+                                    Copy this into <strong>Proton Pass</strong> now — if you lose it, neither your local repo nor your Proton Drive mirror can be decrypted.
+                                </p>
+                                <div class="input-group input-group-sm">
+                                    <input type="text" class="form-control font-monospace" value="@_generatedPassword" readonly onclick="this.select()" />
+                                    <button type="button" class="btn btn-outline-dark" @onclick="() => _generatedPassword = null">Dismiss</button>
+                                </div>
+                            </div>
+                        </div>
                     }
                 </div>
 

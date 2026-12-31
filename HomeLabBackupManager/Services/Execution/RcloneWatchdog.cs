@@ -205,6 +205,10 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
             "--size-only",
             "--fast-list",
             "--delete-after",
+            "--timeout", "2m",
+            "--contimeout", "2m",
+            "--retries", "5",
+            "--low-level-retries", "3",
             "--protondrive-replace-existing-draft=true",
             "--transfers", Math.Max(1, settings.RcloneTransfers).ToString(),
             "--checkers", Math.Max(1, settings.RcloneCheckers).ToString(),
@@ -213,7 +217,7 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
             "--stats-log-level", "NOTICE",
             "--log-level", "INFO"
         };
-
+        
         foreach (var arg in args)
             psi.ArgumentList.Add(arg);
 

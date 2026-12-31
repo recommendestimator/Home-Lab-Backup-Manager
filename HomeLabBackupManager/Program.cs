@@ -4,12 +4,16 @@ using HomeLabBackupManager.Data.Models;
 using HomeLabBackupManager.Services.Execution;
 using HomeLabBackupManager.Services.Scheduling;
 using HomeLabBackupManager.Services.Secrets;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents();
+builder.Services.AddRazorComponents().AddInteractiveServerComponents();
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+});
 
 var dbPath = Path.Combine(AppDbContext.GetAppDataDirectory(), "backups.db");
 builder.Services.AddDbContextFactory<AppDbContext>(options =>
@@ -29,6 +33,8 @@ var app = builder.Build();
 await AppDbContext.InitializeAsync(app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>());
 await app.Services.GetRequiredService<BackupOrchestrator>().MarkInterruptedRunsAsync();
 
+app.UseForwardedHeaders();
+
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
@@ -39,8 +45,7 @@ app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages:
 app.UseAntiforgery();
 
 app.MapStaticAssets();
-app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 
 app.MapGet("/api/health", async (
     IDbContextFactory<AppDbContext> dbFactory,
