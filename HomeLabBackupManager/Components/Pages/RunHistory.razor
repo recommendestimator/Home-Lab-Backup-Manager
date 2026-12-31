@@ -165,8 +165,7 @@ else
         if (!string.IsNullOrWhiteSpace(run.WatchdogLogsDirectory) && Directory.Exists(run.WatchdogLogsDirectory))
         {
             _watchdogFiles = Directory.GetFiles(run.WatchdogLogsDirectory, "rclone-try*.log")
-                .OrderByDescending(File.GetLastWriteTimeUtc)
-                .Take(12)
+                .OrderBy(File.GetLastWriteTimeUtc)
                 .ToList();
         }
 

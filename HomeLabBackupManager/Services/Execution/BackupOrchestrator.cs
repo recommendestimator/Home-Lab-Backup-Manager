@@ -86,12 +86,13 @@ public class BackupOrchestrator(
             var settings = await initDb.AppSettings.AsNoTracking().FirstAsync(s => s.Id == 1, externalCt);
 
             var localNow = ConvertToLocalNow(settings.TimeZoneId);
+            var runStamp = $"{localNow:yyyyMMdd-HHmmss}";
             var jobLogDir = Path.Combine(settings.LogsRootDirectory, job.Slug);
-            var watchdogDir = Path.Combine(jobLogDir, "watchdog-logs");
+            var watchdogDir = Path.Combine(jobLogDir, "watchdog-logs", $"run-{runStamp}");
             Directory.CreateDirectory(jobLogDir);
             Directory.CreateDirectory(watchdogDir);
 
-            var runLogPath = Path.Combine(jobLogDir, $"run-{localNow:yyyyMMdd-HHmmss}.log");
+            var runLogPath = Path.Combine(jobLogDir, $"run-{runStamp}.log");
 
             var run = new BackupRun
             {
