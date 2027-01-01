@@ -7,130 +7,167 @@ using HomeLabBackupManager.Services.Secrets;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 
-var builder = WebApplication.CreateBuilder(args);
+namespace HomeLabBackupManager;
 
-builder.Services.AddRazorComponents().AddInteractiveServerComponents();
-builder.Services.Configure<ForwardedHeadersOptions>(options =>
+/// <summary>
+/// The entry point of the program.
+/// </summary>
+static class Program
 {
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-});
-
-var dbPath = Path.Combine(AppDbContext.GetAppDataDirectory(), "backups.db");
-builder.Services.AddDbContextFactory<AppDbContext>(options =>
-    options.UseSqlite($"Data Source={dbPath}"));
-
-builder.Services.AddSingleton<PassSecretService>();
-builder.Services.AddSingleton<ProcessRunner>();
-builder.Services.AddSingleton<BackupGuardService>();
-builder.Services.AddSingleton<ResticRunner>();
-builder.Services.AddSingleton<RcloneWatchdog>();
-builder.Services.AddSingleton<RunStateBroadcaster>();
-builder.Services.AddSingleton<BackupOrchestrator>();
-builder.Services.AddHostedService<BackupSchedulerService>();
-
-var app = builder.Build();
-
-await AppDbContext.InitializeAsync(app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>());
-await app.Services.GetRequiredService<BackupOrchestrator>().MarkInterruptedRunsAsync();
-
-app.UseForwardedHeaders();
-
-if (!app.Environment.IsDevelopment())
-{
-    app.UseExceptionHandler("/Error", createScopeForErrors: true);
-    app.UseHsts();
-}
-
-app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-app.UseAntiforgery();
-
-app.MapStaticAssets();
-app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
-
-app.MapGet("/api/health", async (
-    IDbContextFactory<AppDbContext> dbFactory,
-    PassSecretService secrets,
-    CancellationToken ct) =>
-{
-    await using var db = await dbFactory.CreateDbContextAsync(ct);
-    var settings = await db.AppSettings.FirstAsync(s => s.Id == 1, ct);
-    var health = await secrets.GetSystemHealthAsync(settings.RcloneConfigPassEntry, ct);
-
-    return Results.Ok(new
+    /// <summary>
+    ///     Inits & runs the web application.
+    /// 
+    ///     Everything before the building of the site configures aspects of the webapp BEFORE any sort of HTTP req hits the application.
+    ///     In short, this is configuring the backbone of the webapp, to ensure it can properly handle all HTTP reqs.
+    /// 
+    ///     Everything after the building of the sit configures how the webapp should handle any sort of HTTP req.
+    ///     In short, this section is now given the built webapp service, and now manages how any & all HTTP reqs should be handled.
+    /// </summary>
+    /// <param name="args">
+    ///     CMD-line args (if any are passed).
+    /// </param>
+    public static async Task Main(string[] args)
     {
-        DatabasePath = dbPath,
-        JobCount = await db.BackupJobs.CountAsync(ct),
-        Settings = settings,
-        Health = health
-    });
-});
+        string dbPath = Path.Combine(AppDbContext.GetAppDataDirectory(), "backups.db");
+        WebApplicationBuilder builder = PreBuildConfiguration(args, dbPath);
 
-if (app.Environment.IsDevelopment())
-{
-    app.MapPost("/api/dev/smoke-test-orchestrator", async (
-        IDbContextFactory<AppDbContext> dbFactory,
-        PassSecretService secrets,
-        ResticRunner restic,
-        BackupOrchestrator orchestrator,
-        CancellationToken ct) =>
-    {
-        var root = Path.Combine(Path.GetTempPath(), "hlbm-orch-smoke");
-        var src = Path.Combine(root, "source");
-        var repo = Path.Combine(root, "restic-repo");
-        var marker = Path.Combine(src, ".marker");
+        // Everything ABOVE this is PRE-BUILD.
+        WebApplication app = builder.Build();
+        // Everything BELOW this is POST-BUILD.
 
-        Directory.CreateDirectory(src);
-        await File.WriteAllTextAsync(marker, "ok", ct);
-        await File.WriteAllTextAsync(Path.Combine(src, "data.txt"), $"run {DateTimeOffset.Now:O}", ct);
+        await PostBuildConfiguration(app);
+        MapHealthCheckerEndpoint(app, dbPath);
 
-        // Uses your existing pass entry purely to test end-to-end pass -> restic -> SQLite -> log file
-        var passEntry = "restic/repo-pass";
-        var initRes = await restic.InitializeRepoFromPassAsync(repo, passEntry, ct: ct);
-        if (!initRes.Success)
-            return Results.BadRequest(new { Error = initRes.Message });
-
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var job = await db.BackupJobs.FirstOrDefaultAsync(j => j.Slug == "smoke-orch", ct);
-        if (job is null)
+        if (app.Environment.IsDevelopment())
         {
-            job = new BackupJob
-            {
-                Name = "Orchestrator Smoke Test",
-                Slug = "smoke-orch",
-                Enabled = false, // disabled so scheduler won't fire it
-                SourcePath = src,
-                RequiredFiles = marker,
-                PreBackupHookCommand = "echo 'pre-hook ok'",
-                LocalRepoPath = repo,
-                ResticPassEntry = passEntry,
-                RemoteSyncEnabled = false,
-                CronExpression = "0 3 * * *"
-            };
-            db.BackupJobs.Add(job);
-            await db.SaveChangesAsync(ct);
+            // Nothing for now. Leaving this here, for DEV stuff in the future.
         }
 
-        var run = await orchestrator.ExecuteJobAsync(job.Id, BackupTrigger.Manual, ct);
-        var nextScheduled = BackupSchedulerService.GetNextOccurrenceLocal(job.CronExpression, "America/New_York");
-        var logText = run?.LogFilePath is not null && File.Exists(run.LogFilePath)
-            ? await File.ReadAllTextAsync(run.LogFilePath, ct)
-            : null;
+        await app.RunAsync();
+    }
 
-        // Clean up the temporary test job from SQLite so your DB stays clean
-        db.BackupJobs.Remove(job);
-        await db.SaveChangesAsync(ct);
+    /// <summary>
+    ///     Setups the DI containers (dependencies), config, and the ENV for the web application.
+    ///     Basically ensures that the program can actually take in client HTTP reqs.
+    /// </summary>
+    /// <param name="args">CMD-line args (if any are passed).</param>
+    /// <param name="dbPath">
+    ///     The path of the filesystem to the SQLite DB.
+    ///     Allows the program to actually access the DB, to do stuff like managing jobs configs, logs, etc.
+    /// </param>
+    /// <returns>The WebApplicationBuilder, ready to now be built.</returns>
+    static WebApplicationBuilder PreBuildConfiguration(string[] args, string dbPath)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
+        
+        builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
-        return Results.Ok(new
+        // The following config allows for this project to be reverse-proxied. 
+        builder.Services.Configure<ForwardedHeadersOptions>
+        (
+            options =>
+                {
+                    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor |     // Forwards client's IP (instead of proxy IP).
+                        ForwardedHeaders.XForwardedProto;                           // Forwards OG schema (instead of proxy, which is always http).
+                }
+        );
+
+        builder.Services.AddDbContextFactory<AppDbContext>
+        (
+            options => options.UseSqlite($"Data Source={dbPath}")
+        );
+
+        // Singleton registration.
+        // The following services are either:
+        //  - Stateless.
+        //  - Stateful, but via the design of the program, should only ever need 1 instance of such a service.
+        builder.Services.AddSingleton<PassSecretService>();
+        builder.Services.AddSingleton<ProcessRunner>();
+        builder.Services.AddSingleton<BackupGuardService>();
+        builder.Services.AddSingleton<ResticRunner>();
+        builder.Services.AddSingleton<RcloneWatchdog>();
+        builder.Services.AddSingleton<RunStateBroadcaster>();
+        builder.Services.AddSingleton<BackupOrchestrator>();
+
+        // Background service registration.
+        // This service is gonna be continually running in the background
+        // (constantly "pinging" for when a scheduled job needs to run.)
+        builder.Services.AddHostedService<BackupSchedulerService>();
+
+        return builder;
+    }
+
+    /// <summary>
+    ///     With the site now built, this func is essenitally a logic gate for how all HTTP reqs should get handled.
+    ///     
+    ///     The 2 main HTTP reqs this func handles for now are the following:
+    ///     <list type="bullet">
+    ///         <item>Static resources.</item>
+    ///         <item>The entire Blazor UI (the stuff the client actually will be interacting with).</item>
+    ///     </list>
+    /// 
+    ///     DEV endpoints are also handled, but that is managed in <see cref="MapHealthCheckerEndpoint">MapHealthCheckerEndpoint</see>.
+    /// </summary>
+    /// <param name="app">The configured WebApplication.</param>
+    static async Task PostBuildConfiguration(WebApplication app)
+    {
+        // Prepare the local filesystem & DB.
+        await AppDbContext.InitializeAsync
+        (
+            app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>()
+        ); 
+        // Only rly useful in an event of a crash; Basically "recovers" the server if it ever un-expectedly shuts down.
+        await app.Services.GetRequiredService<BackupOrchestrator>().MarkInterruptedRunsAsync();
+
+        app.UseForwardedHeaders();
+
+        if (!app.Environment.IsDevelopment())
         {
-            RunStatus = run?.Status.ToString(),
-            Phase = run?.CurrentPhase.ToString(),
-            Summary = run?.Summary,
-            Error = run?.ErrorMessage,
-            LogFilePath = run?.LogFilePath,
-            NextScheduledLocal = nextScheduled,
-            LogPreview = logText
-        });
-    });
-}
+            app.UseExceptionHandler("/Error", createScopeForErrors: true);      // Properly renders errors to the "/Error" page.
+            app.UseHsts();                                                      // Enforce HTTPS
+        }
 
-app.Run();
+        // Any 404/4xx/5xx response will get u re-directed to the "/not-found" page.
+        app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+        // CSRF token validation.
+        app.UseAntiforgery();
+
+        app.MapStaticAssets();                                          // Handles any static resources (like the web icon or smth).
+        app.MapRazorComponents<App>().AddInteractiveServerRenderMode(); // For the actual pages tho, "App.razor" is now the entry point for all UI Rendering.
+    }
+
+    /// <summary>
+    ///     Health-Checker API DEV endpoint. Mainly used for debugging purposes; Used to check if the site is healthy or not.
+    /// </summary>
+    /// <param name="app">The website that this func will be health-checking.</param>
+    /// <param name="dbPath">
+    ///     The path of the filesystem to the SQLite DB.
+    ///     For this func, primarily there to just list WHERE the DB is.
+    /// </param>
+    /// <remarks>
+    ///     To run this, run this in the CLI: <c>curl https://[SERVICE-ENDPOINT-IP]/api/health | jq .</c>
+    /// </remarks>
+    static void MapHealthCheckerEndpoint(WebApplication app, string dbPath)
+    {
+        app.MapGet("/api/health", async 
+        (
+            IDbContextFactory<AppDbContext> dbFactory,      // Make sure the DB is reachable.
+            PassSecretService secrets,                      // Make sure `pass` is reachable.
+            CancellationToken ct
+        ) =>
+        {
+            await using AppDbContext db = await dbFactory.CreateDbContextAsync(ct);
+            AppSettings settings        = await db.AppSettings.FirstAsync(s => s.Id == 1, ct);
+            SystemHealthReport health   = await secrets.GetSystemHealthAsync(settings.RcloneConfigPassEntry, ct);   // The actual health-checker func I have is called too.
+
+            return Results.Ok(new
+            {
+                DatabasePath = dbPath,
+                JobCount = await db.BackupJobs.CountAsync(ct),
+                Settings = settings,
+                Health = health
+            });
+        });
+
+    }
+}

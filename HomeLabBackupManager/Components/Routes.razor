@@ -1,4 +1,12 @@
-﻿<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
+﻿@*
+    The URL-matcher for this program.
+
+    Whenever a HTTP req gets sent, it goes here to figure out what "*.razor" site to return.
+    If the req is valid (ie. "/settings" --> Settings.razor), sends back that site wrapped over a default layout ("MainLayout.razor").
+    If the req doesn't exist (ie. "/i-dunno" --> ???), then it just sends back "NotFound.razor".
+*@
+
+<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
     <Found Context="routeData">
         <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
         <FocusOnNavigate RouteData="routeData" Selector="h1" />

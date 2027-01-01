@@ -1,5 +1,5 @@
+<!--Top-Level config of how C# works & included dependencies of this project.-->
 <Project Sdk="Microsoft.NET.Sdk.Web">
-
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
@@ -8,8 +8,18 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      https://www.nuget.org/packages/Cronos
+      Allows project to compute Cron expression.
+    -->
     <PackageReference Include="Cronos" Version="0.13.0" />
+    
+    <!--
+      https://www.nuget.org/packages/Microsoft.EntityFrameworkCore.Sqlite
+      Allows the project to make, use, config, etc. a SQLite DB. Will be necessary for various stuff for this project, like:
+        - Holdings all jobs & their personal settings.
+        - Holding each jobs' logs, success/failure of each of their runs, etc.
+    -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
   </ItemGroup>
-
 </Project>
