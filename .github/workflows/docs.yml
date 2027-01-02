@@ -26,6 +26,15 @@ jobs:
         with:
           dotnet-version: "11.0.101"
 
+      - name: Restore project packages (NuGet v3)
+        run: |
+          dotnet nuget update source nuget.org --source https://api.nuget.org/v3/index.json || \
+            dotnet nuget add source https://api.nuget.org/v3/index.json --name nuget.org
+          dotnet nuget list source
+          dotnet restore HomeLabBackupManager/HomeLabBackupManager.csproj \
+            --source https://api.nuget.org/v3/index.json \
+            --no-cache
+
       - name: Install DocFX
         run: |
           dotnet tool update -g docfx
