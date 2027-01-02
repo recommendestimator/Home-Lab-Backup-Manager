@@ -20,7 +20,7 @@ public class BackupJob
     [Required, MaxLength(100)]
     public string Name { get; set; } = string.Empty; 
     /// <summary>
-    ///     URL & filesystem-safe ID (i.e., "immich", "reactive-resume").
+    ///     URL and filesystem-safe ID (i.e., "immich", "reactive-resume").
     /// </summary>
     [Required, MaxLength(80)]
     public string Slug { get; set; } = string.Empty;

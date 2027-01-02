@@ -35,3 +35,7 @@ Thumbs.db
 
 # Release Raw Binaries
 /release-dist/
+
+# DocFX generated output
+docs/api/
+docs/_site/

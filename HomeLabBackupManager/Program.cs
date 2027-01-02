@@ -15,13 +15,13 @@ namespace HomeLabBackupManager;
 static class Program
 {
     /// <summary>
-    ///     Inits & runs the web application.
+    ///     Inits and runs the web application.
     /// 
     ///     Everything before the building of the site configures aspects of the webapp BEFORE any sort of HTTP req hits the application.
     ///     In short, this is configuring the backbone of the webapp, to ensure it can properly handle all HTTP reqs.
     /// 
     ///     Everything after the building of the sit configures how the webapp should handle any sort of HTTP req.
-    ///     In short, this section is now given the built webapp service, and now manages how any & all HTTP reqs should be handled.
+    ///     In short, this section is now given the built webapp service, and now manages how any and all HTTP reqs should be handled.
     /// </summary>
     /// <param name="args">
     ///     CMD-line args (if any are passed).
