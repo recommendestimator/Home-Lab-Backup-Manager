@@ -7,6 +7,7 @@
 
 <PageTitle>Dashboard — Home-Lab Backup Manager</PageTitle>
 
+<!-- Header & primary actions -->
 <div class="d-flex justify-content-between align-items-center mb-4">
     <div>
         <h2 class="mb-0">Backup Jobs</h2>
@@ -26,6 +27,7 @@
     </div>
 }
 
+<!-- Job cards / empty state -->
 @if (_loading)
 {
     <p class="text-muted">Loading backup jobs...</p>
@@ -134,6 +136,7 @@ else
                             </div>
                         </div>
 
+                        @* Live telemetry & ring-buffered log tail while the job is active. *@
                         @if (active is not null)
                         {
                             <div class="mt-3 p-2 bg-light border rounded">
@@ -159,132 +162,4 @@ else
             </div>
         }
     </div>
-}
-
-@code {
-    private bool _loading = true;
-    private string _timeZoneId = TimeZoneInfo.Local.Id;
-    private string? _healthWarning;
-    private List<BackupJob> _jobs = [];
-    private Dictionary<int, BackupRun> _latestRunByJob = [];
-    private readonly HashSet<int> _expandedLiveLogs = [];
-    private readonly HashSet<int> _trackedRunningIds = [];
-    private DateTime _lastRenderUtc = DateTime.MinValue;
-    private bool _disposed;
-
-    protected override async Task OnInitializedAsync()
-    {
-        Broadcaster.OnStateChanged += HandleStateChanged;
-        await LoadAsync();
-    }
-
-    private async Task LoadAsync()
-    {
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var settings = await db.AppSettings.AsNoTracking().FirstAsync(s => s.Id == 1);
-        _timeZoneId = settings.TimeZoneId;
-
-        _jobs = await db.BackupJobs.AsNoTracking()
-            .OrderBy(j => j.Name)
-            .ToListAsync();
-
-        var latestRuns = await db.BackupRuns.AsNoTracking()
-            .GroupBy(r => r.BackupJobId)
-            .Select(g => g.OrderByDescending(r => r.StartedAtUtc).First())
-            .ToListAsync();
-
-        _latestRunByJob = latestRuns.ToDictionary(r => r.BackupJobId);
-
-        _trackedRunningIds.Clear();
-        foreach (var run in Broadcaster.GetAllActiveRuns())
-            _trackedRunningIds.Add(run.JobId);
-
-        var health = await SecretService.GetSystemHealthAsync(settings.RcloneConfigPassEntry);
-        _healthWarning = health.ProbeStatus switch
-        {
-            SecretReadStatus.PassNotInitialized => "Password store (~/.password-store) is not initialized yet.",
-            SecretReadStatus.GpgLocked => "GPG key is locked in gpg-agent — scheduled and manual runs will fail until unlocked.",
-            _ => health.Tools.Any(t => !t.IsAvailable)
-                ? $"Missing required tools: {string.Join(", ", health.Tools.Where(t => !t.IsAvailable).Select(t => t.Name))}"
-                : null
-        };
-
-        _loading = false;
-    }
-
-    private void RunNow(int jobId)
-    {
-        if (Orchestrator.TryStartJobInBackground(jobId, BackupTrigger.Manual))
-        {
-            _expandedLiveLogs.Add(jobId);
-            _trackedRunningIds.Add(jobId);
-        }
-    }
-
-    private void CancelJob(int jobId) => Orchestrator.CancelJob(jobId);
-
-    private void ToggleLiveLog(int jobId)
-    {
-        if (!_expandedLiveLogs.Add(jobId))
-            _expandedLiveLogs.Remove(jobId);
-    }
-
-    private void HandleStateChanged(int jobId)
-    {
-        if (_disposed) return;
-
-        var isNowRunning = Broadcaster.IsJobRunning(jobId);
-        var justFinished = !isNowRunning && _trackedRunningIds.Remove(jobId);
-        if (isNowRunning)
-            _trackedRunningIds.Add(jobId);
-
-        // Throttle high-frequency stdout lines to ~4 updates/sec unless a run just finished
-        var now = DateTime.UtcNow;
-        if (!justFinished && (now - _lastRenderUtc).TotalMilliseconds < 250)
-            return;
-
-        _lastRenderUtc = now;
-
-        _ = InvokeAsync(async () =>
-        {
-            if (_disposed) return;
-            if (justFinished)
-                await LoadAsync();
-            StateHasChanged();
-        });
-    }
-
-    private string FormatLocal(DateTime utc)
-    {
-        try
-        {
-            var tz = TimeZoneInfo.FindSystemTimeZoneById(_timeZoneId);
-            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz)
-                .ToString("yyyy-MM-dd HH:mm");
-        }
-        catch
-        {
-            return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-        }
-    }
-
-    private static string FormatDuration(TimeSpan d) =>
-        d.TotalHours >= 1 ? $"{(int)d.TotalHours}h {d.Minutes}m" :
-        d.TotalMinutes >= 1 ? $"{d.Minutes}m {d.Seconds}s" :
-        $"{d.TotalSeconds:F1}s";
-
-    private static string StatusBadge(BackupRunStatus status) => status switch
-    {
-        BackupRunStatus.Succeeded => "bg-success",
-        BackupRunStatus.Failed => "bg-danger",
-        BackupRunStatus.Canceled => "bg-warning text-dark",
-        BackupRunStatus.Running => "bg-primary",
-        _ => "bg-secondary"
-    };
-
-    public void Dispose()
-    {
-        _disposed = true;
-        Broadcaster.OnStateChanged -= HandleStateChanged;
-    }
 }

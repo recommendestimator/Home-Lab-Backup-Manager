@@ -6,18 +6,27 @@ using Microsoft.EntityFrameworkCore;
 
 namespace HomeLabBackupManager.Services.Scheduling;
 
-public class BackupSchedulerService(
+/// <summary>
+///     Background hosted service that periodically evaluates enabled backup cron schedules
+///     and triggers due jobs through <see cref="BackupOrchestrator"/>.
+/// </summary>
+public class BackupSchedulerService
+(
     IDbContextFactory<AppDbContext> dbFactory,
     BackupOrchestrator orchestrator,
-    ILogger<BackupSchedulerService> logger) : BackgroundService
+    ILogger<BackupSchedulerService> logger
+) : BackgroundService
 {
     private readonly ConcurrentDictionary<int, DateTime> _lastTriggeredMinuteUtc = new();
 
+    /// <summary>
+    ///     Runs the scheduler polling loop until host shutdown is requested.
+    /// </summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("BackupSchedulerService started.");
 
-        // Check every 20 seconds so we never miss a scheduled minute
+        // 20s cadence keeps jitter small enough to hit minute-level cron expressions reliably.
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
 
         while (!stoppingToken.IsCancellationRequested && await timer.WaitForNextTickAsync(stoppingToken))
@@ -37,6 +46,7 @@ public class BackupSchedulerService(
         }
     }
 
+    // Loads fresh settings/jobs each tick so UI edits take effect without restarting the host.
     private async Task CheckDueJobsAsync(CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -48,6 +58,7 @@ public class BackupSchedulerService(
         var tz = ResolveTimeZone(settings.TimeZoneId);
         var nowUtc = DateTime.UtcNow;
         var currentMinuteUtc = new DateTime(nowUtc.Year, nowUtc.Month, nowUtc.Day, nowUtc.Hour, nowUtc.Minute, 0, DateTimeKind.Utc);
+        // Step back 1s so GetNextOccurrence includes an occurrence landing exactly on currentMinuteUtc.
         var probeFromUtc = currentMinuteUtc.AddSeconds(-1);
 
         foreach (var job in jobs)
@@ -67,7 +78,7 @@ public class BackupSchedulerService(
             if (nextUtc != currentMinuteUtc)
                 continue;
 
-            // Ensure each job triggers at most once per scheduled minute
+            // NOTE that this is in-memory only: avoids duplicate triggers across the 20s ticks, but not across process restarts.
             if (_lastTriggeredMinuteUtc.TryGetValue(job.Id, out var lastMinute) && lastMinute == currentMinuteUtc)
                 continue;
 
@@ -77,6 +88,9 @@ public class BackupSchedulerService(
         }
     }
 
+    /// <summary>
+    ///     Computes the next scheduled run time in the specified time zone, or <see langword="null"/> if invalid.
+    /// </summary>
     public static DateTimeOffset? GetNextOccurrenceLocal(string cronExpression, string timeZoneId)
     {
         try
@@ -85,7 +99,7 @@ public class BackupSchedulerService(
             var tz = ResolveTimeZone(timeZoneId);
             var nextUtc = cron.GetNextOccurrence(DateTime.UtcNow, tz);
             return nextUtc.HasValue
-                ? TimeZoneInfo.ConvertTimeFromUtc(nextUtc.Value, tz)
+                ? TimeZoneInfo.ConvertTime(new DateTimeOffset(nextUtc.Value, TimeSpan.Zero), tz)
                 : null;
         }
         catch
@@ -94,6 +108,9 @@ public class BackupSchedulerService(
         }
     }
 
+    /// <summary>
+    ///     Validates whether a string is a parseable standard 5-field cron expression.
+    /// </summary>
     public static bool IsValidCron(string cronExpression)
     {
         try

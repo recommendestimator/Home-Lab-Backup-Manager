@@ -3,6 +3,7 @@
 
 <PageTitle>Run History — Home-Lab Backup Manager</PageTitle>
 
+<!-- Header & job filter -->
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <h2 class="mb-0">Run History &amp; Logs</h2>
     <div class="d-flex align-items-center gap-2">
@@ -17,6 +18,7 @@
     </div>
 </div>
 
+<!-- Runs table -->
 @if (_runs.Count == 0)
 {
     <div class="alert alert-light border">No backup runs recorded yet.</div>
@@ -69,6 +71,7 @@ else
     </div>
 }
 
+<!-- Log inspector panel -->
 @if (_selectedRun is not null)
 {
     <div class="card shadow-sm mb-5">
@@ -104,123 +107,12 @@ else
             @if (_logTruncated)
             {
                 <div class="alert alert-info py-1 px-2 small mb-2">
-                    Showing the last 150 KB of <code>@_activeLogPath</code>. Inspect the full file over SSH if needed.
+                    Showing the last @(MaxLogTailBytes / 1024) KB of <code>@_activeLogPath</code>. Inspect the full file over SSH if needed.
                 </div>
             }
 
+            @* pre-wrap preserves CLI formatting while keeping long lines from breaking the card width. *@
             <pre class="bg-dark text-light p-3 rounded mb-0 small" style="max-height: 460px; overflow-y: auto; white-space: pre-wrap;">@_activeLogContent</pre>
         </div>
     </div>
-}
-
-@code {
-    private const string MainLogLabel = "Main Run Log";
-
-    [SupplyParameterFromQuery(Name = "jobId")]
-    public int? QueryJobId { get; set; }
-
-    private string _timeZoneId = TimeZoneInfo.Local.Id;
-    private string SelectedJobFilter { get; set; } = string.Empty;
-    private List<BackupJob> _jobs = [];
-    private List<BackupRun> _runs = [];
-    private BackupRun? _selectedRun;
-    private List<string> _watchdogFiles = [];
-    private string? _activeLogPath;
-    private string _activeLogTitle = MainLogLabel;
-    private string _activeLogContent = string.Empty;
-    private bool _logTruncated;
-
-    protected override async Task OnInitializedAsync()
-    {
-        if (QueryJobId.HasValue)
-            SelectedJobFilter = QueryJobId.Value.ToString();
-
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var settings = await db.AppSettings.AsNoTracking().FirstAsync(s => s.Id == 1);
-        _timeZoneId = settings.TimeZoneId;
-        _jobs = await db.BackupJobs.AsNoTracking().OrderBy(j => j.Name).ToListAsync();
-
-        await LoadRunsAsync();
-    }
-
-    private async Task LoadRunsAsync()
-    {
-        await using var db = await DbFactory.CreateDbContextAsync();
-        IQueryable<BackupRun> query = db.BackupRuns.AsNoTracking().Include(r => r.BackupJob);
-
-        if (int.TryParse(SelectedJobFilter, out var jobId))
-            query = query.Where(r => r.BackupJobId == jobId);
-
-        _runs = await query
-            .OrderByDescending(r => r.StartedAtUtc)
-            .Take(100)
-            .ToListAsync();
-    }
-
-    private void SelectRun(BackupRun run)
-    {
-        _selectedRun = run;
-        _watchdogFiles = [];
-
-        if (!string.IsNullOrWhiteSpace(run.WatchdogLogsDirectory) && Directory.Exists(run.WatchdogLogsDirectory))
-        {
-            _watchdogFiles = Directory.GetFiles(run.WatchdogLogsDirectory, "rclone-try*.log")
-                .OrderBy(File.GetLastWriteTimeUtc)
-                .ToList();
-        }
-
-        LoadFile(run.LogFilePath, MainLogLabel);
-    }
-
-    private void LoadFile(string? path, string title)
-    {
-        _activeLogPath = path;
-        _activeLogTitle = title;
-        _logTruncated = false;
-
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            _activeLogContent = "(Log file not found on disk.)";
-            return;
-        }
-
-        const int maxBytes = 150 * 1024;
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        if (fs.Length > maxBytes)
-        {
-            fs.Seek(-maxBytes, SeekOrigin.End);
-            _logTruncated = true;
-        }
-
-        using var reader = new StreamReader(fs);
-        _activeLogContent = reader.ReadToEnd();
-    }
-
-    private string FormatLocal(DateTime utc)
-    {
-        try
-        {
-            var tz = TimeZoneInfo.FindSystemTimeZoneById(_timeZoneId);
-            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz)
-                .ToString("yyyy-MM-dd HH:mm:ss");
-        }
-        catch
-        {
-            return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-        }
-    }
-
-    private static string FormatDuration(TimeSpan d) =>
-        d.TotalHours >= 1 ? $"{(int)d.TotalHours}h {d.Minutes}m" :
-        d.TotalMinutes >= 1 ? $"{d.Minutes}m {d.Seconds}s" :
-        $"{d.TotalSeconds:F1}s";
-
-    private static string StatusBadge(BackupRunStatus status) => status switch
-    {
-        BackupRunStatus.Succeeded => "bg-success",
-        BackupRunStatus.Failed => "bg-danger",
-        BackupRunStatus.Canceled => "bg-warning text-dark",
-        BackupRunStatus.Running => "bg-primary",
-        _ => "bg-secondary"
-    };
 }

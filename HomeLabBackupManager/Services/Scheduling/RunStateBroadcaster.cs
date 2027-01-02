@@ -3,6 +3,9 @@ using HomeLabBackupManager.Data.Models;
 
 namespace HomeLabBackupManager.Services.Scheduling;
 
+/// <summary>
+///     Immutable point-in-time view of an active backup run for UI rendering.
+/// </summary>
 public sealed class ActiveRunSnapshot
 {
     public required int JobId { get; init; }
@@ -14,6 +17,10 @@ public sealed class ActiveRunSnapshot
     public required IReadOnlyList<string> RecentLogs { get; init; }
 }
 
+/// <summary>
+///     Thread-safe in-memory hub tracking active backup runs, bounded recent logs, cancellation tokens,
+///     and change notifications for Blazor subscribers.
+/// </summary>
 public class RunStateBroadcaster
 {
     private const int MaxBufferedLines = 400;
@@ -34,25 +41,40 @@ public class RunStateBroadcaster
     private readonly ConcurrentDictionary<int, ActiveRunState> _activeByJobId = new();
 
     /// <summary>
-    /// Raised whenever any job starts, changes phase, emits telemetry/logs, or finishes.
-    /// Argument is the affected BackupJob.Id.
+    ///     Raised whenever a job registers, changes phase, updates telemetry, appends logs, or finishes.
     /// </summary>
+    /// <remarks>The argument is the affected <c>BackupJob.Id</c>; subscriber exceptions are swallowed.</remarks>
     public event Action<int>? OnStateChanged;
 
+    /// <summary>
+    ///     Returns whether the specified job currently has an active, registered run.
+    /// </summary>
     public bool IsJobRunning(int jobId) => _activeByJobId.ContainsKey(jobId);
 
+    /// <summary>
+    ///     Returns point-in-time snapshots for all currently active runs.
+    /// </summary>
     public IReadOnlyList<ActiveRunSnapshot> GetAllActiveRuns() =>
         _activeByJobId.Values.Select(ToSnapshot).ToList();
 
+    /// <summary>
+    ///     Returns a point-in-time snapshot for a single active job, or <see langword="null"/> if idle.
+    /// </summary>
     public ActiveRunSnapshot? GetActiveRun(int jobId) =>
         _activeByJobId.TryGetValue(jobId, out var state) ? ToSnapshot(state) : null;
 
+    /// <summary>
+    ///     Registers an active run and notifies subscribers.
+    /// </summary>
     public void RegisterRun(int jobId, int runId, string jobName, CancellationTokenSource cts)
     {
         _activeByJobId[jobId] = new ActiveRunState(jobId, runId, jobName, cts);
         Notify(jobId);
     }
 
+    /// <summary>
+    ///     Updates the run's current phase and replaces (or clears) its live telemetry string.
+    /// </summary>
     public void UpdatePhase(int jobId, BackupPhase phase, string? clearOrSetTelemetry = null)
     {
         if (!_activeByJobId.TryGetValue(jobId, out var state)) return;
@@ -64,6 +86,9 @@ public class RunStateBroadcaster
         Notify(jobId);
     }
 
+    /// <summary>
+    ///     Updates the run's live telemetry text without altering its phase.
+    /// </summary>
     public void UpdateTelemetry(int jobId, string telemetry)
     {
         if (!_activeByJobId.TryGetValue(jobId, out var state)) return;
@@ -74,6 +99,9 @@ public class RunStateBroadcaster
         Notify(jobId);
     }
 
+    /// <summary>
+    ///     Appends a formatted log line to the bounded ring buffer and notifies subscribers.
+    /// </summary>
     public void AppendLog(int jobId, string line)
     {
         if (!_activeByJobId.TryGetValue(jobId, out var state)) return;
@@ -86,6 +114,10 @@ public class RunStateBroadcaster
         Notify(jobId);
     }
 
+    /// <summary>
+    ///     Requests cancellation for an active run's <see cref="CancellationTokenSource"/>.
+    /// </summary>
+    /// <returns><see langword="false"/> if the job is not active or its token source was already disposed. <see langword="true"/> otherwise.</returns>
     public bool TryCancelRun(int jobId)
     {
         if (!_activeByJobId.TryGetValue(jobId, out var state)) return false;
@@ -96,16 +128,21 @@ public class RunStateBroadcaster
         }
         catch (ObjectDisposedException)
         {
+            // Run completed and disposed its CTS concurrently with the cancel request.
             return false;
         }
     }
 
+    /// <summary>
+    ///     Removes a completed or aborted run from the active map and notifies subscribers.
+    /// </summary>
     public void UnregisterRun(int jobId)
     {
         if (_activeByJobId.TryRemove(jobId, out _))
             Notify(jobId);
     }
 
+    // Invoked outside SyncRoot so slow/faulty UI subscribers cannot block state writes or crash jobs.
     private void Notify(int jobId)
     {
         try
