@@ -4,26 +4,42 @@ using HomeLabBackupManager.Services.Secrets;
 
 namespace HomeLabBackupManager.Services.Execution;
 
-public record ResticPhaseResult(
+/// <summary>
+///     Outcome of a local <c>restic</c> backup phase, preserving any saved snapshot metadata on partial failure.
+/// </summary>
+public record ResticPhaseResult
+(
     bool Succeeded,
     string? SnapshotId,
     string? Summary,
-    string? ErrorMessage);
+    string? ErrorMessage
+);
 
+/// <summary>
+///     Executes <c>restic</c> repository initialization and local snapshot/retention/prune workflows.
+/// </summary>
 public partial class ResticRunner(ProcessRunner processRunner, PassSecretService secretService)
 {
     [GeneratedRegex(@"snapshot\s+([0-9a-f]{6,64})\s+saved", RegexOptions.IgnoreCase)]
     private static partial Regex SnapshotSavedRegex();
 
+    /// <summary>
+    ///     Checks whether a local directory appears to contain an initialized <c>restic</c> repository.
+    /// </summary>
     public bool IsRepoInitialized(string localRepoPath) =>
         !string.IsNullOrWhiteSpace(localRepoPath)
         && File.Exists(Path.Combine(localRepoPath, "config"));
 
-    public async Task<(bool Success, string Message)> InitializeRepoFromPassAsync(
+    /// <summary>
+    ///     Reads the repository password from <c>pass</c> and initializes a local <c>restic</c> repository if needed.
+    /// </summary>
+    public async Task<(bool Success, string Message)> InitializeRepoFromPassAsync
+    (
         string localRepoPath,
         string resticPassEntry,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         var secret = await secretService.GetSecretAsync(resticPassEntry, ct);
         if (secret.Status != SecretReadStatus.Success || string.IsNullOrEmpty(secret.Value))
@@ -32,11 +48,16 @@ public partial class ResticRunner(ProcessRunner processRunner, PassSecretService
         return await InitializeRepoAsync(localRepoPath, secret.Value, onLog, ct);
     }
 
-    public async Task<(bool Success, string Message)> InitializeRepoAsync(
+    /// <summary>
+    ///     Initializes a local <c>restic</c> repository using an explicit password; idempotent if already initialized.
+    /// </summary>
+    public async Task<(bool Success, string Message)> InitializeRepoAsync
+    (
         string localRepoPath,
         string resticPassword,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         if (string.IsNullOrWhiteSpace(localRepoPath))
             return (false, "Local repo path is required.");
@@ -59,11 +80,16 @@ public partial class ResticRunner(ProcessRunner processRunner, PassSecretService
             : (false, string.IsNullOrWhiteSpace(res.Stderr) ? res.Stdout.Trim() : res.Stderr.Trim());
     }
 
-    public async Task<ResticPhaseResult> RunLocalBackupAsync(
+    /// <summary>
+    ///     Retrieves the job's <c>restic</c> password from <c>pass</c> and runs the local backup pipeline.
+    /// </summary>
+    public async Task<ResticPhaseResult> RunLocalBackupAsync
+    (
         BackupJob job,
         DateTimeOffset localNow,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         var secret = await secretService.GetSecretAsync(job.ResticPassEntry, ct);
         if (secret.Status != SecretReadStatus.Success || string.IsNullOrEmpty(secret.Value))
@@ -77,15 +103,22 @@ public partial class ResticRunner(ProcessRunner processRunner, PassSecretService
     }
 
     /// <summary>
-    /// Runs unlock -> backup -> forget -> optional weekly prune using a supplied password.
-    /// Useful for both production runs (after reading pass) and isolated smoke tests.
+    /// Runs <c>unlock</c>, <c>backup</c>, <c>forget</c>, and optional scheduled <c>prune</c> using a supplied password.
     /// </summary>
-    public async Task<ResticPhaseResult> RunLocalBackupWithPasswordAsync(
+    /// <param name="job">Backup job defining source path, exclusions, retention counts, and prune schedule.</param>
+    /// <param name="resticPassword">Repository password supplied directly (supports production runs and isolated smoke tests).</param>
+    /// <param name="localNow">Local timestamp used to match <see cref="BackupJob.PruneDayOfWeek"/>.</param>
+    /// <param name="onLog">Optional callback for prefixed <c>restic</c> output and phase status lines.</param>
+    /// <param name="ct">Cancellation token forwarded to each <c>restic</c> invocation.</param>
+    /// <returns>Phase outcome; if <c>forget</c> or <c>prune</c> fails after a snapshot is saved, <c>SnapshotId</c> is still populated.</returns>
+    public async Task<ResticPhaseResult> RunLocalBackupWithPasswordAsync
+    (
         BackupJob job,
         string resticPassword,
         DateTimeOffset localNow,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         if (!IsRepoInitialized(job.LocalRepoPath))
         {
@@ -96,7 +129,7 @@ public partial class ResticRunner(ProcessRunner processRunner, PassSecretService
 
         var env = BuildResticEnv(job.LocalRepoPath, resticPassword);
 
-        // 1. Clear stale locks from any previously killed run (non-fatal)
+        // 1. Clear stale locks from any previously killed run (intentionally non-fatal, so stale locks from a SIGKILLed run do not block recovery).
         onLog?.Invoke("[restic] Unlocking stale locks...");
         await processRunner.RunAsync(
             "restic",
@@ -141,7 +174,7 @@ public partial class ResticRunner(ProcessRunner processRunner, PassSecretService
             return new ResticPhaseResult(false, snapshotId, addedSummary, err);
         }
 
-        // 3. Apply retention policy (`restic forget`)
+        // 3. Apply retention policy (restic forget)
         var forgetArgs = new List<string> { "forget" };
         if (job.KeepDaily > 0) { forgetArgs.Add("--keep-daily"); forgetArgs.Add(job.KeepDaily.ToString()); }
         if (job.KeepWeekly > 0) { forgetArgs.Add("--keep-weekly"); forgetArgs.Add(job.KeepWeekly.ToString()); }
@@ -197,6 +230,7 @@ public partial class ResticRunner(ProcessRunner processRunner, PassSecretService
         return new ResticPhaseResult(true, snapshotId, summary, null);
     }
 
+    // Blank RESTIC_PASSWORD_COMMAND prevents an ambient command from overriding RESTIC_PASSWORD.
     private static Dictionary<string, string> BuildResticEnv(string repoPath, string password) => new()
     {
         ["RESTIC_REPOSITORY"] = repoPath,

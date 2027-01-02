@@ -5,13 +5,22 @@ using HomeLabBackupManager.Services.Secrets;
 
 namespace HomeLabBackupManager.Services.Execution;
 
-public record WatchdogSyncResult(
+/// <summary>
+///     Outcome of a retry- and stall-supervised <c>rclone sync</c> run.
+/// </summary>
+public record WatchdogSyncResult
+(
     bool Succeeded,
     int AttemptsUsed,
     string? LastAttemptLogPath,
     string? Summary,
-    string? ErrorMessage);
+    string? ErrorMessage
+);
 
+/// <summary>
+///     Runs <c>rclone sync</c> and remote cleanup with bounded retries, wall-clock budgets,
+///     per-attempt logs, and stall detection that kills hung process trees.
+/// </summary>
 public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunner processRunner)
 {
     // Matches bytes line: "Transferred:   12.345 GiB / 126.327 GiB, 10%..."
@@ -31,20 +40,34 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
     [GeneratedRegex(@"Deleted:\s+(\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex DeletedRegex();
 
-    private readonly record struct ProgressTuple(
+    private readonly record struct ProgressTuple
+    (
         string Bytes,
         string Files,
         string Checks,
         string Listed,
-        string Deleted);
+        string Deleted
+    );
 
-    public async Task<WatchdogSyncResult> SyncAsync(
+    /// <summary>
+    ///     Syncs the job's local repository to its remote path, retrying stalled or failed attempts
+    ///     until success, attempt exhaustion, budget expiry, or cancellation.
+    /// </summary>
+    /// <param name="job">Backup job providing local repository and remote destination paths.</param>
+    /// <param name="settings">Watchdog retry, stall, budget, concurrency, and secret-entry settings.</param>
+    /// <param name="watchdogLogsDir">Directory where per-attempt raw <c>rclone</c> logs are written.</param>
+    /// <param name="onLog">Optional callback for prefixed watchdog status and progress lines.</param>
+    /// <param name="onTelemetry">Optional callback for compact live progress summaries.</param>
+    /// <param name="ct">External cancellation token that aborts the run and kills active processes.</param>
+    public async Task<WatchdogSyncResult> SyncAsync
+    (
         BackupJob job,
         AppSettings settings,
         string watchdogLogsDir,
         Action<string>? onLog = null,
         Action<string>? onTelemetry = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         if (string.IsNullOrWhiteSpace(job.ProtonRemotePath))
             return new(false, 0, null, null, "Proton remote path is empty.");
@@ -86,7 +109,8 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
             onLog?.Invoke($"[watchdog] === attempt {attempt}/{maxAttempts} ===");
             onTelemetry?.Invoke($"Starting attempt {attempt}/{maxAttempts}...");
 
-            var (succeeded, stalled, exitCode, summaryLine) = await RunSingleAttemptAsync(
+            var (succeeded, stalled, budgetExceeded, exitCode, summaryLine) = await RunSingleAttemptAsync
+            (
                 job,
                 settings,
                 configSecret.Value,
@@ -98,18 +122,28 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
                 lastLogPath,
                 onLog,
                 onTelemetry,
-                ct);
+                ct
+            );
 
             if (succeeded)
             {
                 onLog?.Invoke($"[watchdog] SYNC COMPLETE ({lastLogPath})");
-                return new WatchdogSyncResult(
+                return new WatchdogSyncResult
+                (
                     Succeeded: true,
                     AttemptsUsed: attemptsUsed,
                     LastAttemptLogPath: lastLogPath,
                     Summary: $"Synced to {job.ProtonRemotePath} on try {attempt}/{maxAttempts}" +
                              (summaryLine is not null ? $" ({summaryLine})" : string.Empty),
-                    ErrorMessage: null);
+                    ErrorMessage: null
+                );
+            }
+
+            if (budgetExceeded)
+            {
+                lastError = $"Time budget ({settings.WatchdogBudgetHours}h) exhausted during attempt {attempt}/{maxAttempts}.";
+                onLog?.Invoke($"[watchdog] ERROR {lastError} See {lastLogPath}");
+                break;
             }
 
             lastError = stalled
@@ -127,19 +161,26 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
             }
         }
 
-        return new WatchdogSyncResult(
+        return new WatchdogSyncResult
+        (
             Succeeded: false,
             AttemptsUsed: attemptsUsed,
             LastAttemptLogPath: lastLogPath,
             Summary: null,
-            ErrorMessage: lastError ?? "Proton Drive sync failed after exhausting attempts.");
+            ErrorMessage: lastError ?? "Proton Drive sync failed after exhausting attempts."
+        );
     }
 
-    public async Task<(bool Succeeded, string Message)> RunCleanupAsync(
+    /// <summary>
+    ///     Runs <c>rclone cleanup</c> on the remote root to empty remote trash/deleted items.
+    /// </summary>
+    public async Task<(bool Succeeded, string Message)> RunCleanupAsync
+    (
         string protonRemotePath,
         AppSettings settings,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         var remoteRoot = ExtractRemoteRoot(protonRemotePath);
         if (remoteRoot is null)
@@ -171,7 +212,12 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
         return (false, msg);
     }
 
-    private async Task<(bool Succeeded, bool Stalled, int ExitCode, string? LastSummary)> RunSingleAttemptAsync(
+    /// <summary>
+    ///     Executes one <c>rclone sync</c> process, streams output to disk and callbacks,
+    ///     and cancels the attempt if progress stalls or the overall budget expires.
+    /// </summary>
+    private static async Task<(bool Succeeded, bool Stalled, bool BudgetExceeded, int ExitCode, string? LastSummary)> RunSingleAttemptAsync
+    (
         BackupJob job,
         AppSettings settings,
         string rcloneConfigPass,
@@ -183,7 +229,8 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
         string attemptLogPath,
         Action<string>? onLog,
         Action<string>? onTelemetry,
-        CancellationToken externalCt)
+        CancellationToken externalCt
+    )
     {
         var psi = new ProcessStartInfo
         {
@@ -197,7 +244,8 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
         psi.Environment["PATH"] = PassSecretService.BuildRuntimePath();
         psi.Environment["RCLONE_CONFIG_PASS"] = rcloneConfigPass;
 
-        var args = new[]
+        // --size-only avoids expensive remote hashes on Proton Drive; --delete-after keeps remote intact until sync finishes.
+        var args = new List<string>
         {
             "sync",
             job.LocalRepoPath,
@@ -212,11 +260,16 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
             "--protondrive-replace-existing-draft=true",
             "--transfers", Math.Max(1, settings.RcloneTransfers).ToString(),
             "--checkers", Math.Max(1, settings.RcloneCheckers).ToString(),
-            "--tpslimit", Math.Max(1, settings.RcloneTpsLimit).ToString(),
             "--stats", $"{statsSeconds}s",
             "--stats-log-level", "NOTICE",
             "--log-level", "INFO"
         };
+
+        if (settings.RcloneTpsLimit > 0)
+        {
+            args.Add("--tpslimit");
+            args.Add(settings.RcloneTpsLimit.ToString());
+        }
         
         foreach (var arg in args)
             psi.ArgumentList.Add(arg);
@@ -235,6 +288,7 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
         ProgressTuple? lastProgress = null;
         var lastProgressUtc = DateTimeOffset.UtcNow;
         var stalled = false;
+        var budgetExceeded = false;
         string? lastSummary = null;
 
         void HandleLine(string line)
@@ -284,7 +338,12 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
                     onLog?.Invoke($"[watchdog] {lastSummary}");
                     onTelemetry?.Invoke(lastSummary);
 
-                    if (now - lastProgressUtc >= stallTimeout)
+                    if (now >= budgetDeadline)
+                    {
+                        budgetExceeded = true;
+                        attemptCts.Cancel();
+                    }
+                    else if (now - lastProgressUtc >= stallTimeout)
                     {
                         stalled = true;
                         attemptCts.Cancel();
@@ -308,7 +367,7 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
             }
         }
 
-        // Background silence/budget monitor in case rclone stops printing stats blocks altogether
+        // Catches silent hangs or budget expiry even when rclone stops emitting periodic stats blocks.
         var monitorTask = Task.Run(async () =>
         {
             try
@@ -321,7 +380,14 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
                     lock (stateLock) progressTime = lastProgressUtc;
 
                     var now = DateTimeOffset.UtcNow;
-                    if (now - progressTime >= stallTimeout || now >= budgetDeadline)
+                    if (now >= budgetDeadline)
+                    {
+                        lock (stateLock) budgetExceeded = true;
+                        attemptCts.Cancel();
+                        break;
+                    }
+
+                    if (now - progressTime >= stallTimeout)
                     {
                         lock (stateLock) stalled = true;
                         attemptCts.Cancel();
@@ -345,6 +411,7 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
         catch (OperationCanceledException)
         {
             TryKillProcessTree(process);
+            // Preserve caller cancellation; stall/budget cancellations are returned as structured results.
             if (externalCt.IsCancellationRequested)
                 throw;
         }
@@ -357,7 +424,7 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
         }
 
         var exitCode = process.HasExited ? process.ExitCode : -1;
-        return (!stalled && exitCode == 0, stalled, exitCode, lastSummary);
+        return (!stalled && !budgetExceeded && exitCode == 0, stalled, budgetExceeded, exitCode, lastSummary);    
     }
 
     private static string? ExtractRemoteRoot(string remotePath)
@@ -375,7 +442,7 @@ public partial class RcloneWatchdog(PassSecretService secretService, ProcessRunn
         }
         catch
         {
-            // Ignore if already exited
+            // Race with natural exit or already-terminated children.
         }
     }
 }

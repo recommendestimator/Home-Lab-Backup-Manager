@@ -2,18 +2,39 @@ using HomeLabBackupManager.Data.Models;
 
 namespace HomeLabBackupManager.Services.Execution;
 
+/// <summary>
+///     Represents a single pre-backup guard check result.
+/// </summary>
 public record GuardCheckItem(string Kind, string Target, bool Passed, string Message);
 
+/// <summary>
+///     Aggregates the outcome of all pre-backup guard checks for a job.
+/// </summary>
 public record GuardEvaluationResult(bool AllPassed, List<GuardCheckItem> Items);
 
+/// <summary>
+///     Captures execution metadata for a hook command, distinguishing skipped hooks from failed ones.
+/// </summary>
 public record HookExecutionResult(bool Executed, bool Succeeded, int ExitCode, string Output, TimeSpan Duration);
 
+/// <summary>
+///     Evaluates pre-backup preconditions (paths, mountpoints, marker files) and runs optional pre-backup hooks.
+/// </summary>
 public class BackupGuardService(ProcessRunner processRunner)
 {
-    public async Task<GuardEvaluationResult> RunGuardsAsync(
+    /// <summary>
+    ///     Verifies that the job's source, required mountpoints, and marker files are ready before a backup starts.
+    /// </summary>
+    /// <param name="job">Backup job whose preconditions are evaluated.</param>
+    /// <param name="onLog">Optional callback for formatted guard log lines.</param>
+    /// <param name="ct">Cancellation token forwarded to external mountpoint checks.</param>
+    /// <returns>Overall pass/fail status along with per-check details; individual failures do not short-circuit remaining checks.</returns>
+    public async Task<GuardEvaluationResult> RunGuardsAsync
+    (
         BackupJob job,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         var items = new List<GuardCheckItem>();
 
@@ -32,6 +53,7 @@ public class BackupGuardService(ProcessRunner processRunner)
         }
 
         // 2. Mountpoint checks (`mountpoint -q`)
+        // Linux-specific check; non-zero exit is treated as unmounted rather than throwing.
         foreach (var mount in job.GetLines(job.RequiredMountpoints))
         {
             var res = await processRunner.RunAsync("mountpoint", ["-q", mount], ct: ct);
@@ -53,10 +75,19 @@ public class BackupGuardService(ProcessRunner processRunner)
         return new GuardEvaluationResult(items.All(i => i.Passed), items);
     }
 
-    public async Task<HookExecutionResult> RunPreBackupHookAsync(
+    /// <summary>
+    /// Executes the job's configured pre-backup shell hook if one is specified.
+    /// </summary>
+    /// <param name="job">Backup job providing the hook command.</param>
+    /// <param name="onLog">Optional callback for streamed hook output and status lines.</param>
+    /// <param name="ct">Cancellation token that aborts hook execution.</param>
+    /// <returns>Result indicating whether the hook ran; blank commands return <c>Executed = false</c> with <c>Succeeded = true</c>.</returns>
+    public async Task<HookExecutionResult> RunPreBackupHookAsync
+    (
         BackupJob job,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default
+    )
     {
         if (string.IsNullOrWhiteSpace(job.PreBackupHookCommand))
             return new HookExecutionResult(Executed: false, Succeeded: true, ExitCode: 0, Output: string.Empty, Duration: TimeSpan.Zero);
@@ -64,6 +95,7 @@ public class BackupGuardService(ProcessRunner processRunner)
         onLog?.Invoke("[hook] Running pre-backup hook...");
 
         var lines = new List<string>();
+        // Strict bash flags surface pipeline/unset-var failures instead of silently passing the last command's status.
         var result = await processRunner.RunAsync(
             "/usr/bin/env",
             ["bash", "-euo", "pipefail", "-c", job.PreBackupHookCommand],
