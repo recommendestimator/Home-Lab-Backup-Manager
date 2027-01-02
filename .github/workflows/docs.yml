@@ -24,10 +24,12 @@ jobs:
       - name: Setup .NET 11
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "11.0.x"
+          dotnet-version: "11.0.101"
 
       - name: Install DocFX
-        run: dotnet tool update -g docfx
+        run: |
+          dotnet tool update -g docfx
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Build DocFX site
         run: docfx docs/docfx.json
