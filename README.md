@@ -44,11 +44,11 @@ Install and configure these tools under the user account that will run the servi
 
 ## Installation
 ### Option A: Pre-Built Release (Recommended)
-Download the latest `linux-x64` tarball from the [Releases](https://github.com/recommendestimator/Home-Lab-Backup-Manager/releases) page:
+Download the latest `linux-x64` tarball (self-contained, no .NET runtime required) from the [Releases](https://github.com/recommendestimator/Home-Lab-Backup-Manager/releases) page:
 
 ```bash
 mkdir -p ~/home-lab-backup-manager/app
-tar -xzf home-lab-backup-manager-v1.0.0-linux-x64.tar.gz -C ~/home-lab-backup-manager/app
+tar -xzf home-lab-backup-manager-v1.0.2-linux-x64.tar.gz -C ~/home-lab-backup-manager/app
 ```
 
 ### Option B: Build from Source
@@ -148,6 +148,16 @@ restic restore latest --target /tmp/restore
 | `~/.local/share/home-lab-backup-manager/logs/<slug>/run-*.log` | Execution logs per run |
 | `~/.local/share/home-lab-backup-manager/logs/<slug>/watchdog-logs/run-*/` | Within each run, each per-attempt `rclone` logs (`rclone-tryN-*.log`) |
 
+
+## API Documentation
+XML documentation is enabled in `HomeLabBackupManager.csproj`, and [DocFX](https://dotnet.github.io/docfx/) config lives under `docs/`. To build and browse the generated C# API docs locally:
+
+```bash
+dotnet tool install -g docfx
+docfx docs/docfx.json --serve
+```
+
+Then open `http://localhost:8080`.
 
 ## License
 MIT
